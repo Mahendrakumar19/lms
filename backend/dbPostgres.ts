@@ -39,9 +39,13 @@ export async function initializeDatabase(): Promise<void> {
       await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS instructor_id VARCHAR(64)');
     } catch {}
 
-    // Initialize Redis
-    await initRedis();
-    console.log('[DB] Redis connected');
+    // Initialize Redis (optional in production if REDIS_URL is not set)
+    try {
+      await initRedis();
+      console.log('[DB] Redis connected');
+    } catch (redisErr) {
+      console.warn('[DB] Redis unavailable, continuing without Redis:', (redisErr as any)?.message || redisErr);
+    }
 
     initialized = true;
     console.log('[DB] Database layer initialized');

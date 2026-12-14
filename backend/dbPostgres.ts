@@ -41,6 +41,25 @@ export async function initializeDatabase(): Promise<void> {
       await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS instructor_id VARCHAR(64)');
     } catch {}
 
+    // Ensure online_exam_sessions exists
+    try {
+      await execute(`
+        CREATE TABLE IF NOT EXISTS online_exam_sessions (
+          id VARCHAR(64) PRIMARY KEY,
+          exam_id VARCHAR(64),
+          user_id VARCHAR(64),
+          attempt_id VARCHAR(64),
+          device_fingerprint VARCHAR(255),
+          ip_address VARCHAR(64),
+          user_agent TEXT,
+          status VARCHAR(40) DEFAULT 'active',
+          started_at TIMESTAMPTZ DEFAULT NOW(),
+          ended_at TIMESTAMPTZ,
+          created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+      `);
+    } catch {}
+
     // Auto-run SQL migrations for tables not in schema.prisma (audit_logs, online_exam_sessions, etc.)
     const migrationFiles = [
       '002_btech_admission_system.sql',

@@ -78,6 +78,10 @@ app.use(cors({
 
     const cleanOrigin = origin.replace(/\/$/, '');
 
+    if (cleanOrigin === 'https://twelvelms.vercel.app') {
+      return callback(null, true);
+    }
+
     // In production, be strict about origins
     if (process.env.NODE_ENV === 'production') {
       if (ALLOWED_ORIGINS.includes(cleanOrigin)) {

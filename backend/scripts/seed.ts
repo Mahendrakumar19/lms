@@ -1,7 +1,7 @@
 import { lmsDB, authDB } from '../dbPostgres';
 import bcrypt from 'bcryptjs';
 
-async function seed() {
+export async function seedDatabase() {
   console.log('🌱 Starting Twelve Edu Database Seeding...');
 
   // 1. Seed Admin User

@@ -251,6 +251,71 @@ app.get('/api/metrics', async (_req, res) => {
 });
 
 // Global 404 handler for API routes
+// ============================================
+// SWAGGER UI & OPENAPI DOCS
+// ============================================
+const openApiSpec = {
+  openapi: '3.0.0',
+  info: {
+    title: 'NG-LMS API',
+    version: '1.0.0',
+    description: 'Interactive API documentation & health checks for NG-LMS.',
+  },
+  servers: [{ url: '/api', description: 'API Base' }],
+  paths: {
+    '/health': { get: { summary: 'Health Check', responses: { '200': { description: 'OK' } } } },
+    '/ready': { get: { summary: 'Readiness Check', responses: { '200': { description: 'Ready' } } } },
+    '/auth/login': {
+      post: {
+        summary: 'User Login',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  email: { type: 'string', example: 'admin@twelveedu.com' },
+                  password: { type: 'string', example: 'Admin@123456' },
+                },
+              },
+            },
+          },
+        },
+        responses: { '200': { description: 'JWT & User' } },
+      },
+    },
+    '/lms/courses': { get: { summary: 'List Public Courses', responses: { '200': { description: 'Courses list' } } } },
+    '/plans': { get: { summary: 'List Active Plans & Feature Catalog', responses: { '200': { description: 'Plans list' } } } },
+    '/exams/modules': { get: { summary: 'List Isolated Exam Modules', responses: { '200': { description: 'Exam modules' } } } },
+  },
+};
+
+app.get('/api/docs.json', (_req, res) => {
+  res.json(openApiSpec);
+});
+
+app.get('/api/docs', (_req, res) => {
+  res.setHeader('Content-Security-Policy', "default-src * 'unsafe-inline' 'unsafe-eval' data: blob:;");
+  res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>NG-LMS API Docs (Swagger UI)</title>
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
+</head>
+<body>
+  <div id="swagger-ui"></div>
+  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script>
+    window.onload = () => {
+      SwaggerUIBundle({ url: '/api/docs.json', dom_id: '#swagger-ui' });
+    };
+  </script>
+</body>
+</html>`);
+});
+
 app.use('/api/*', (_req, res) => {
   res.status(404).json({
     success: false,

@@ -233,7 +233,7 @@ async function ensurePlanTables(): Promise<void> {
 }
 
 function requireAdmin(req: AuthRequest, res: Response, next: () => void) {
-  if (!req.user || req.user.role !== 'ADMIN') {
+  if (!req.user || String(req.user.role || '').toUpperCase() !== 'ADMIN') {
     res.status(403).json({ success: false, message: 'Admin access required' });
     return;
   }
@@ -261,7 +261,7 @@ router.get('/', async (_req, res: Response) => {
 router.get('/my-access', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     await ensurePlanTables();
-    const userId = req.user!.id;
+    const userId = req.user!.userId;
     const userRow = await queryOne<any>(
       `SELECT id, email, full_name as "fullName", role FROM users WHERE id = $1`,
       [userId]
@@ -307,7 +307,7 @@ router.get('/my-access', authenticate, async (req: AuthRequest, res: Response) =
 router.post('/select', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     await ensurePlanTables();
-    const userId = req.user!.id;
+    const userId = req.user!.userId;
     const { planId, planSlug, customFeatures } = req.body;
 
     const plan = await queryOne<any>(
@@ -339,7 +339,8 @@ router.post('/select', authenticate, async (req: AuthRequest, res: Response) => 
     );
 
     // Update user's role to match plan's assigned_role unless user is already ADMIN
-    if (req.user!.role !== 'ADMIN' && plan.assignedRole) {
+    const isCurrentAdmin = String(req.user!.role || '').toUpperCase() === 'ADMIN';
+    if (!isCurrentAdmin && plan.assignedRole) {
       await execute(`UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2`, [plan.assignedRole, userId]);
     }
 
@@ -352,7 +353,7 @@ router.post('/select', authenticate, async (req: AuthRequest, res: Response) => 
       data: {
         planId: plan.id,
         planName: plan.name,
-        assignedRole: req.user!.role === 'ADMIN' ? 'ADMIN' : plan.assignedRole,
+        assignedRole: isCurrentAdmin ? 'ADMIN' : plan.assignedRole,
         effectiveFeatures,
       },
     });
@@ -524,7 +525,7 @@ router.put('/admin/users/:userId', authenticate, requireAdmin, async (req: AuthR
          custom_features = $3::jsonb,
          updated_by = $4,
          updated_at = NOW()`,
-      [userId, planId || null, JSON.stringify(sanitizedCustom), req.user!.id]
+      [userId, planId || null, JSON.stringify(sanitizedCustom), req.user!.userId]
     );
 
     res.json({ success: true, message: 'User role & plan access updated' });
@@ -537,7 +538,7 @@ router.put('/admin/users/:userId', authenticate, requireAdmin, async (req: AuthR
 router.post('/checkout', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     await ensurePlanTables();
-    const userId = req.user!.id;
+    const userId = req.user!.userId;
     const { planId, planSlug, paymentMethod } = req.body || {};
 
     const plan = await queryOne<any>(
@@ -563,7 +564,8 @@ router.post('/checkout', authenticate, async (req: AuthRequest, res: Response) =
       [userId, plan.id]
     );
 
-    if (req.user!.role !== 'ADMIN' && plan.assignedRole) {
+    const isCurrentAdmin = String(req.user!.role || '').toUpperCase() === 'ADMIN';
+    if (!isCurrentAdmin && plan.assignedRole) {
       await execute(`UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2`, [plan.assignedRole, userId]);
     }
 
@@ -575,7 +577,7 @@ router.post('/checkout', authenticate, async (req: AuthRequest, res: Response) =
         paymentMethod: paymentMethod || 'online',
         planId: plan.id,
         planName: plan.name,
-        assignedRole: req.user!.role === 'ADMIN' ? 'ADMIN' : plan.assignedRole,
+        assignedRole: isCurrentAdmin ? 'ADMIN' : plan.assignedRole,
       },
     });
   } catch (err: any) {

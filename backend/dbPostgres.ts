@@ -5,6 +5,8 @@ import { pool, query, queryOne, execute, withTransaction, paginate, healthCheck,
 import { initRedis, closeRedis, redis, setSession, getSession, deleteSession } from './config/redis';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
+import fs from 'fs';
+import path from 'path';
 
 // ============================================
 // INITIALIZATION
@@ -38,6 +40,28 @@ export async function initializeDatabase(): Promise<void> {
       await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS university_id VARCHAR(64)');
       await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS instructor_id VARCHAR(64)');
     } catch {}
+
+    // Auto-run SQL migrations for tables not in schema.prisma (audit_logs, online_exam_sessions, etc.)
+    const migrationFiles = [
+      '002_btech_admission_system.sql',
+      '003_system_control.sql',
+      '004_exam_security_fixed2.sql',
+      '005_proctoring_session_fixes.sql',
+      '006_invigilator_assignments.sql',
+    ];
+    for (const file of migrationFiles) {
+      try {
+        const sqlPath = path.join(__dirname, '..', 'migrations', file);
+        const altSqlPath = path.join(__dirname, 'migrations', file);
+        const targetPath = fs.existsSync(sqlPath) ? sqlPath : fs.existsSync(altSqlPath) ? altSqlPath : null;
+        if (targetPath) {
+          const sql = fs.readFileSync(targetPath, 'utf-8');
+          await pool.query(sql);
+        }
+      } catch (migErr: any) {
+        console.warn(`[DB] Migration ${file} note:`, migErr?.message || migErr);
+      }
+    }
 
     // Initialize Redis (optional in production if REDIS_URL is not set)
     try {

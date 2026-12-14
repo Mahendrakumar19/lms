@@ -7,6 +7,7 @@ import path from 'path';
 import { createServer } from 'http';
 import compression from 'compression';
 import { initializeDatabase, shutdownDatabase, testDBConnection } from './dbPostgres';
+import { seedDatabase } from './scripts/seed';
 import { verifyEmailConnection } from './services/email';
 import { initializeSocket } from './socket';
 import { rateLimiters, examRateLimiters, admissionRateLimiters, skipHealthCheck } from './middleware/rateLimiter';
@@ -282,6 +283,7 @@ async function startServer() {
   try {
     // Initialize database connections (PostgreSQL + Redis)
     await initializeDatabase();
+    await seedDatabase().catch((e) => console.warn('[Seed] Skipped:', e?.message || e));
 
     // Test email connection
     await verifyEmailConnection();

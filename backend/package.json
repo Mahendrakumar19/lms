@@ -6,7 +6,7 @@
     "dev": "nodemon --ignore database_store.json --exec ts-node -T server.ts",
     "build": "prisma generate && tsc",
     "postinstall": "prisma generate",
-    "start": "node dist/server.js",
+    "start": "npx prisma db push --accept-data-loss && node dist/server.js",
     "start:prod": "NODE_ENV=production node dist/server.js",
     "lint": "eslint src/**/*.ts --fix",
     "type-check": "tsc --noEmit",

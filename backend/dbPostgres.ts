@@ -22,20 +22,22 @@ export async function initializeDatabase(): Promise<void> {
       throw new Error('PostgreSQL connection failed');
     }
     console.log('[DB] PostgreSQL connected');
-    await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS live_stream_key VARCHAR(255)');
-    await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS playback_hls_url TEXT');
-    await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS custom_rtmp_url TEXT');
-    await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS live_class_type VARCHAR(50)');
-    await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS live_meeting_url TEXT');
-    await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS is_live BOOLEAN DEFAULT false');
-    await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS notes_pdf_url TEXT');
-    await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS recording_url TEXT');
-    await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS dpp_pdf_url TEXT');
-    await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS solution_pdf_url TEXT');
-    await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS live_scheduled_at TIMESTAMPTZ');
-    await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS owner_id VARCHAR(64)');
-    await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS university_id VARCHAR(64)');
-    await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS instructor_id VARCHAR(64)');
+    try {
+      await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS live_stream_key VARCHAR(255)');
+      await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS playback_hls_url TEXT');
+      await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS custom_rtmp_url TEXT');
+      await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS live_class_type VARCHAR(50)');
+      await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS live_meeting_url TEXT');
+      await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS is_live BOOLEAN DEFAULT false');
+      await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS notes_pdf_url TEXT');
+      await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS recording_url TEXT');
+      await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS dpp_pdf_url TEXT');
+      await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS solution_pdf_url TEXT');
+      await execute('ALTER TABLE lessons ADD COLUMN IF NOT EXISTS live_scheduled_at TIMESTAMPTZ');
+      await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS owner_id VARCHAR(64)');
+      await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS university_id VARCHAR(64)');
+      await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS instructor_id VARCHAR(64)');
+    } catch {}
 
     // Initialize Redis
     await initRedis();

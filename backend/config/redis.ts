@@ -9,8 +9,11 @@ export const redis = new Redis({
   port: parseInt(process.env.REDIS_PORT || '6379'),
   password: process.env.REDIS_PASSWORD || undefined,
   db: parseInt(process.env.REDIS_DB || '0'),
-  maxRetriesPerRequest: 3,
+  maxRetriesPerRequest: 1,
   retryStrategy: (times) => {
+    if (!process.env.REDIS_URL && !process.env.REDIS_HOST && process.env.NODE_ENV === 'production') {
+      return null;
+    }
     if (times > 10) return null; // Stop retrying
     return Math.min(times * 100, 3000);
   },

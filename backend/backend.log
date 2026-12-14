@@ -1,0 +1,777 @@
+
+> twelve-edu-backend@1.0.0 dev
+> nodemon --ignore database_store.json --exec ts-node -T server.ts
+
+[33m[nodemon] 3.1.14[39m
+[33m[nodemon] to restart at any time, enter `rs`[39m
+[33m[nodemon] watching path(s): *.*[39m
+[33m[nodemon] watching extensions: ts,json[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+Get invigilator students error: ReferenceError: Cannot access 'query' before initialization
+    at d:\NG-LMS\backend\routes\invigilator.ts:106:27
+    at Layer.handle [as handle_request] (d:\NG-LMS\backend\node_modules\express\lib\router\layer.js:95:5)
+    at next (d:\NG-LMS\backend\node_modules\express\lib\router\route.js:149:13)
+    at Route.dispatch (d:\NG-LMS\backend\node_modules\express\lib\router\route.js:119:3)
+    at Layer.handle [as handle_request] (d:\NG-LMS\backend\node_modules\express\lib\router\layer.js:95:5)
+    at d:\NG-LMS\backend\node_modules\express\lib\router\index.js:284:15
+    at param (d:\NG-LMS\backend\node_modules\express\lib\router\index.js:365:14)
+    at param (d:\NG-LMS\backend\node_modules\express\lib\router\index.js:376:14)
+    at Function.process_params (d:\NG-LMS\backend\node_modules\express\lib\router\index.js:421:3)
+    at next (d:\NG-LMS\backend\node_modules\express\lib\router\index.js:280:10)
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+(node:28240) DeprecationWarning: Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Get invigilator students error: error: column s.exam_center_id does not exist
+    at d:\NG-LMS\backend\node_modules\pg-pool\index.js:45:11
+    at processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async query (d:\NG-LMS\backend\config\database.ts:83:22)
+    at async d:\NG-LMS\backend\routes\invigilator.ts:137:18 {
+  length: 115,
+  severity: 'ERROR',
+  code: '42703',
+  detail: undefined,
+  hint: undefined,
+  position: '525',
+  internalPosition: undefined,
+  internalQuery: undefined,
+  where: undefined,
+  schema: undefined,
+  table: undefined,
+  column: undefined,
+  dataType: undefined,
+  constraint: undefined,
+  file: 'parse_relation.c',
+  line: '3827',
+  routine: 'errorMissingColumn'
+}
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+(node:36960) DeprecationWarning: Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Get invigilator students error: error: column u.roll_number does not exist
+    at d:\NG-LMS\backend\node_modules\pg-pool\index.js:45:11
+    at processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async query (d:\NG-LMS\backend\config\database.ts:83:22)
+    at async d:\NG-LMS\backend\routes\invigilator.ts:158:18 {
+  length: 204,
+  severity: 'ERROR',
+  code: '42703',
+  detail: undefined,
+  hint: 'Perhaps you meant to reference the column "ac.roll_number" or the column "af.roll_number".',
+  position: '156',
+  internalPosition: undefined,
+  internalQuery: undefined,
+  where: undefined,
+  schema: undefined,
+  table: undefined,
+  column: undefined,
+  dataType: undefined,
+  constraint: undefined,
+  file: 'parse_relation.c',
+  line: '3855',
+  routine: 'errorMissingColumn'
+}
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+(node:16220) DeprecationWarning: Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Get invigilator students error: error: set-returning functions are not allowed in COALESCE
+    at d:\NG-LMS\backend\node_modules\pg-pool\index.js:45:11
+    at processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async query (d:\NG-LMS\backend\config\database.ts:83:22)
+    at async d:\NG-LMS\backend\routes\invigilator.ts:158:18 {
+  length: 207,
+  severity: 'ERROR',
+  code: '0A000',
+  detail: undefined,
+  hint: 'You might be able to move the set-returning function into a LATERAL FROM item.',
+  position: '367',
+  internalPosition: undefined,
+  internalQuery: undefined,
+  where: undefined,
+  schema: undefined,
+  table: undefined,
+  column: undefined,
+  dataType: undefined,
+  constraint: undefined,
+  file: 'parse_expr.c',
+  line: '2258',
+  routine: 'transformCoalesceExpr'
+}
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+(node:37988) DeprecationWarning: Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Get invigilator students error: error: column oes.location_verified does not exist
+    at d:\NG-LMS\backend\node_modules\pg-pool\index.js:45:11
+    at processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async query (d:\NG-LMS\backend\config\database.ts:83:22)
+    at async d:\NG-LMS\backend\routes\invigilator.ts:163:18 {
+  length: 120,
+  severity: 'ERROR',
+  code: '42703',
+  detail: undefined,
+  hint: undefined,
+  position: '928',
+  internalPosition: undefined,
+  internalQuery: undefined,
+  where: undefined,
+  schema: undefined,
+  table: undefined,
+  column: undefined,
+  dataType: undefined,
+  constraint: undefined,
+  file: 'parse_relation.c',
+  line: '3827',
+  routine: 'errorMissingColumn'
+}
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+(node:35412) DeprecationWarning: Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Get invigilator students error: error: column oes.warnings does not exist
+    at d:\NG-LMS\backend\node_modules\pg-pool\index.js:45:11
+    at processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async query (d:\NG-LMS\backend\config\database.ts:83:22)
+    at async d:\NG-LMS\backend\routes\invigilator.ts:163:18 {
+  length: 112,
+  severity: 'ERROR',
+  code: '42703',
+  detail: undefined,
+  hint: undefined,
+  position: '1118',
+  internalPosition: undefined,
+  internalQuery: undefined,
+  where: undefined,
+  schema: undefined,
+  table: undefined,
+  column: undefined,
+  dataType: undefined,
+  constraint: undefined,
+  file: 'parse_relation.c',
+  line: '3827',
+  routine: 'errorMissingColumn'
+}
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+(node:38504) DeprecationWarning: Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Get violations error: error: column pal.session_id does not exist
+    at d:\NG-LMS\backend\node_modules\pg-pool\index.js:45:11
+    at processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async query (d:\NG-LMS\backend\config\database.ts:83:22)
+    at async d:\NG-LMS\backend\routes\invigilator.ts:497:30 {
+  length: 113,
+  severity: 'ERROR',
+  code: '42703',
+  detail: undefined,
+  hint: undefined,
+  position: '306',
+  internalPosition: undefined,
+  internalQuery: undefined,
+  where: undefined,
+  schema: undefined,
+  table: undefined,
+  column: undefined,
+  dataType: undefined,
+  constraint: undefined,
+  file: 'parse_relation.c',
+  line: '3827',
+  routine: 'errorMissingColumn'
+}
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: admin Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+(node:632) DeprecationWarning: Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Get violations error: error: column pe.session_id does not exist
+    at d:\NG-LMS\backend\node_modules\pg-pool\index.js:45:11
+    at processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async query (d:\NG-LMS\backend\config\database.ts:83:22)
+    at async d:\NG-LMS\backend\routes\invigilator.ts:552:26 {
+  length: 112,
+  severity: 'ERROR',
+  code: '42703',
+  detail: undefined,
+  hint: undefined,
+  position: '301',
+  internalPosition: undefined,
+  internalQuery: undefined,
+  where: undefined,
+  schema: undefined,
+  table: undefined,
+  column: undefined,
+  dataType: undefined,
+  constraint: undefined,
+  file: 'parse_relation.c',
+  line: '3827',
+  routine: 'errorMissingColumn'
+}
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: admin Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+Get users error: TypeError: query is not a function
+    at d:\NG-LMS\backend\routes\adminInvigilators.ts:260:26
+    at Layer.handle [as handle_request] (d:\NG-LMS\backend\node_modules\express\lib\router\layer.js:95:5)
+    at next (d:\NG-LMS\backend\node_modules\express\lib\router\route.js:149:13)
+    at Route.dispatch (d:\NG-LMS\backend\node_modules\express\lib\router\route.js:119:3)
+    at Layer.handle [as handle_request] (d:\NG-LMS\backend\node_modules\express\lib\router\layer.js:95:5)
+    at d:\NG-LMS\backend\node_modules\express\lib\router\index.js:284:15
+    at Function.process_params (d:\NG-LMS\backend\node_modules\express\lib\router\index.js:346:12)
+    at next (d:\NG-LMS\backend\node_modules\express\lib\router\index.js:280:10)
+    at d:\NG-LMS\backend\middleware\role.ts:23:5
+    at Layer.handle [as handle_request] (d:\NG-LMS\backend\node_modules\express\lib\router\layer.js:95:5)
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+Get users error: TypeError: query is not a function
+    at d:\NG-LMS\backend\routes\adminInvigilators.ts:260:26
+    at Layer.handle [as handle_request] (d:\NG-LMS\backend\node_modules\express\lib\router\layer.js:95:5)
+    at next (d:\NG-LMS\backend\node_modules\express\lib\router\route.js:149:13)
+    at Route.dispatch (d:\NG-LMS\backend\node_modules\express\lib\router\route.js:119:3)
+    at Layer.handle [as handle_request] (d:\NG-LMS\backend\node_modules\express\lib\router\layer.js:95:5)
+    at d:\NG-LMS\backend\node_modules\express\lib\router\index.js:284:15
+    at Function.process_params (d:\NG-LMS\backend\node_modules\express\lib\router\index.js:346:12)
+    at next (d:\NG-LMS\backend\node_modules\express\lib\router\index.js:280:10)
+    at d:\NG-LMS\backend\middleware\role.ts:23:5
+    at Layer.handle [as handle_request] (d:\NG-LMS\backend\node_modules\express\lib\router\layer.js:95:5)
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+(node:27460) DeprecationWarning: Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Get users error: error: column "phone" does not exist
+    at d:\NG-LMS\backend\node_modules\pg-pool\index.js:45:11
+    at processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async query (d:\NG-LMS\backend\config\database.ts:83:22)
+    at async d:\NG-LMS\backend\routes\adminInvigilators.ts:260:20 {
+  length: 105,
+  severity: 'ERROR',
+  code: '42703',
+  detail: undefined,
+  hint: undefined,
+  position: '37',
+  internalPosition: undefined,
+  internalQuery: undefined,
+  where: undefined,
+  schema: undefined,
+  table: undefined,
+  column: undefined,
+  dataType: undefined,
+  constraint: undefined,
+  file: 'parse_relation.c',
+  line: '3827',
+  routine: 'errorMissingColumn'
+}
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+(node:23820) DeprecationWarning: Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Get users error: error: column "employee_id" does not exist
+    at d:\NG-LMS\backend\node_modules\pg-pool\index.js:45:11
+    at processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async query (d:\NG-LMS\backend\config\database.ts:83:22)
+    at async d:\NG-LMS\backend\routes\adminInvigilators.ts:260:20 {
+  length: 111,
+  severity: 'ERROR',
+  code: '42703',
+  detail: undefined,
+  hint: undefined,
+  position: '54',
+  internalPosition: undefined,
+  internalQuery: undefined,
+  where: undefined,
+  schema: undefined,
+  table: undefined,
+  column: undefined,
+  dataType: undefined,
+  constraint: undefined,
+  file: 'parse_relation.c',
+  line: '3827',
+  routine: 'errorMissingColumn'
+}
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: invigilator Required roles: [ 'admin', 'invigilator' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+(node:21372) DeprecationWarning: Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[requireRole] User role: admin Required roles: [ 'admin' ]
+[requireRole] ALLOWED
+[32m[nodemon] restarting due to changes...[39m
+[32m[nodemon] starting `ts-node -T server.ts`[39m
+[Socket] All namespaces initialized
+[DB] PostgreSQL connected
+[Redis] Connected
+[Redis] Ready
+[Redis] Initialized successfully
+[DB] Redis connected
+[DB] Database layer initialized
+[Email] ZOHO_EMAIL: MISSING, ZOHO_PASSWORD: MISSING
+[Email] ⚠️ Zoho SMTP configuration missing – OTP email delivery unavailable.
+
+🚀 [Twelve Edu Backend] Server running on http://localhost:5000
+📡 [Twelve Edu Backend] API Base: http://localhost:5000/api
+🔌 [Twelve Edu Backend] Socket.IO initialized with namespaces: /proctor, /admin, /chat
+⚡ [Twelve Edu Backend] Rate limiting: Active (API: 100/s, Exam: 3/5min, Proctor: 60/min)
+📁 [Twelve Edu Backend] Storage dir: d:\NG-LMS\backend\uploads
+[31m[nodemon] app crashed - waiting for file changes before starting...[39m

@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(curl -s -I \"http://localhost:3000\")",
+      "Bash(curl -s -I \"http://localhost:3000/admin/dashboard\")",
+      "Bash(curl -s -I \"http://localhost:3000/auth/register/exam\")",
+      "Bash(curl -s \"http://localhost:3000/admin/dashboard\")"
+    ]
+  }
+}

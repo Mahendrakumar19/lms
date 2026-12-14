@@ -1,0 +1,1 @@
+- [Sections Lessons Management](sections-lessons-management.md) — completed sections/lessons management pages with unique icons

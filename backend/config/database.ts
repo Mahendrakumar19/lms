@@ -1,0 +1,149 @@
+import pg from 'pg';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+const { Pool } = pg;
+
+export const pool = new Pool({
+  host: process.env.DB_HOST || 'localhost',
+  port: parseInt(process.env.DB_PORT || '5432'),
+  database: process.env.DB_NAME || 'twelve_edu',
+  user: process.env.DB_USER || 'postgres',
+  password: process.env.DB_PASSWORD,
+  max: parseInt(process.env.DB_POOL_MAX || '50'),
+  min: parseInt(process.env.DB_POOL_MIN || '5'),
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 5000,
+  statement_timeout: 30000,
+  query_timeout: 30000,
+  application_name: 'twelve-edu-api',
+});
+
+// Connection event handlers
+pool.on('connect', (client) => {
+  client.query('SET TIME ZONE UTC');
+});
+
+pool.on('error', (err, client) => {
+  console.error('[DB] Unexpected error on idle client', err);
+  process.exit(-1);
+});
+
+// Health check
+export async function healthCheck(): Promise<boolean> {
+  try {
+    const client = await pool.connect();
+    try {
+      await client.query('SELECT 1');
+      return true;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.error('[DB] Health check failed:', err);
+    return false;
+  }
+}
+
+// Graceful shutdown
+export async function closePool(): Promise<void> {
+  await pool.end();
+  console.log('[DB] Connection pool closed');
+}
+
+// Transaction helper
+export async function withTransaction<T>(
+  callback: (client: pg.PoolClient) => Promise<T>
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await callback(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+// Query helpers with retry logic
+export async function query<T = any>(
+  sql: string,
+  params?: any[],
+  retries = 3
+): Promise<T[]> {
+  let lastError: Error | null = null;
+
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      const result = await pool.query(sql, params);
+      return result.rows as T[];
+    } catch (err: any) {
+      lastError = err;
+
+      // Don't retry on syntax errors or constraint violations
+      if (err.code === '42601' || err.code === '23505' || err.code === '23503') {
+        throw err;
+      }
+
+      if (attempt < retries) {
+        await new Promise(resolve => setTimeout(resolve, 100 * attempt));
+      }
+    }
+  }
+
+  throw lastError;
+}
+
+export async function queryOne<T = any>(
+  sql: string,
+  params?: any[]
+): Promise<T | null> {
+  const rows = await query<T>(sql, params);
+  return rows[0] || null;
+}
+
+export async function execute(
+  sql: string,
+  params?: any[]
+): Promise<pg.QueryResult> {
+  return pool.query(sql, params);
+}
+
+// Pagination helper
+export interface PaginatedResult<T> {
+  data: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export async function paginate<T = any>(
+  baseSql: string,
+  countSql: string,
+  params: any[],
+  page = 1,
+  pageSize = 20
+): Promise<PaginatedResult<T>> {
+  const offset = (page - 1) * pageSize;
+
+  const [data, countResult] = await Promise.all([
+    query<T>(`${baseSql} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, pageSize, offset]),
+    queryOne<{ total: string }>(countSql, params)
+  ]);
+
+  const total = parseInt(countResult?.total || '0', 10);
+
+  return {
+    data,
+    total,
+    page,
+    pageSize,
+    totalPages: Math.ceil(total / pageSize)
+  };
+}

@@ -1,0 +1,100 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans:wght@300;400;500;600&display=swap');
+
+@import "tailwindcss";
+@config "../../tailwind.config.js";
+
+@layer base {
+  :root {
+    --background: 210 20% 98%;
+    --foreground: 220 10% 5%;
+    --primary: 220 75% 52%;
+    --primary-foreground: 0 0% 100%;
+    --success: 145 65% 44%;
+    --success-foreground: 0 0% 100%;
+    --warning: 45 90% 56%;
+    --warning-foreground: 0 0% 100%;
+    --danger: 348 82% 54%;
+    --danger-foreground: 0 0% 100%;
+    --muted: 210 10% 96%;
+    --muted-foreground: 220 10% 40%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 220 10% 5%;
+    --border: 210 20% 90%;
+    --input: 210 20% 90%;
+    --ring: 220 75% 52%;
+  }
+
+  [data-theme="dark"] {
+    --background: 220 12% 6%;
+    --foreground: 0 0% 93%;
+    --primary: 220 75% 60%;
+    --success: 145 70% 45%;
+    --warning: 45 95% 60%;
+    --danger: 348 87% 60%;
+    --muted: 220 10% 10%;
+    --muted-foreground: 210 10% 60%;
+    --popover: 220 10% 12%;
+    --border: 220 10% 15%;
+    --input: 220 10% 20%;
+    --ring: 220 75% 60%;
+  }
+
+  body {
+    background-color: hsl(var(--background));
+    color: hsl(var(--foreground));
+    font-family: 'Noto Sans', system-ui, -apple-system, sans-serif;
+    line-height: 1.5;
+    font-size: 16px;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    color: hsl(var(--foreground));
+    letter-spacing: -0.025em;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+
+  h1 { font-size: 2.25rem; }
+  h2 { font-size: 1.875rem; }
+  h3 { font-size: 1.5rem; }
+  h4 { font-size: 1.25rem; }
+  h5 { font-size: 1rem; }
+  h6 { font-size: 0.875rem; }
+
+  /* Custom scrollbar */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: hsl(var(--muted));
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: hsl(var(--ring));
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--primary));
+  }
+}
+
+@layer utilities {
+  .font-heading {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  .text-primary {
+    color: hsl(var(--primary));
+  }
+
+  .bg-primary {
+    background-color: hsl(var(--primary));
+  }
+
+  .border-primary {
+    border-color: hsl(var(--ring));
+  }
+}

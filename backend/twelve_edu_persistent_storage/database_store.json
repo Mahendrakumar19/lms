@@ -1,0 +1,170 @@
+{
+  "users": [
+    {
+      "id": "admin-user-001",
+      "fullName": "Super Administrator",
+      "email": "admin@twelveedu.com",
+      "mobile": "9999999999",
+      "passwordHash": "$2b$12$D2HBUkZvrdXOMQ8nCKEEVOmsMAV7nCw7PV8oQrdrdGNXprjzlQ1h2",
+      "role": "admin",
+      "targetExam": "System Admin",
+      "isEmailVerified": true,
+      "isActive": true,
+      "avatarUrl": null,
+      "state": null,
+      "district": null,
+      "createdAt": "2026-11-07T17:36:46.745Z",
+      "updatedAt": "2026-11-07T17:36:46.745Z",
+      "lastLoginAt": null
+    },
+    {
+      "id": "student-user-001",
+      "fullName": "Aarav Sharma",
+      "email": "student@twelveedu.com",
+      "mobile": "9876543210",
+      "passwordHash": "$2b$12$4Ko9RRhHfFa1aCgRM8R.j.vdSvhJlwCZJ3NNHb.fkOHnVJq.0BXK2",
+      "role": "student",
+      "targetExam": "Full Stack Engineering",
+      "isEmailVerified": true,
+      "isActive": true,
+      "avatarUrl": null,
+      "state": null,
+      "district": null,
+      "createdAt": "2026-11-07T17:36:46.748Z",
+      "updatedAt": "2026-11-07T17:36:46.748Z",
+      "lastLoginAt": null
+    }
+  ],
+  "sessions": [],
+  "otps": [],
+  "courses": [
+    {
+      "id": "course-ai-agentic-mastery",
+      "title": "Advanced Agentic AI & Autonomous Systems",
+      "description": "Master multi-agent orchestration, LLM tool augmentation, function execution, and autonomous workflows with real-world enterprise architectures.",
+      "type": "course",
+      "slug": "advanced-agentic-ai",
+      "duration": "12 Weeks",
+      "fee": "7999",
+      "price": 7999,
+      "discountedPrice": 4999,
+      "isPublished": true,
+      "createdAt": "2026-11-07T17:36:46.749Z",
+      "updatedAt": "2026-11-07T17:36:46.749Z"
+    },
+    {
+      "id": "course-fullstack-cloud",
+      "title": "Modern Full-Stack Cloud Engineering",
+      "description": "Next.js 15, Node.js microservices, Docker, Redis caching, CI/CD automated deployment, and scalable database sharding.",
+      "type": "course",
+      "slug": "modern-fullstack-cloud",
+      "duration": "10 Weeks",
+      "fee": "5999",
+      "price": 5999,
+      "discountedPrice": 3499,
+      "isPublished": true,
+      "createdAt": "2026-11-07T17:36:46.765Z",
+      "updatedAt": "2026-11-07T17:36:46.765Z"
+    }
+  ],
+  "sections": [
+    {
+      "id": "sec-ai-foundations",
+      "courseId": "course-ai-agentic-mastery",
+      "title": "Module 1: Agentic Architecture Foundations",
+      "orderIndex": 1,
+      "createdAt": "2026-11-07T17:36:46.779Z",
+      "updatedAt": "2026-11-07T17:36:46.779Z"
+    }
+  ],
+  "lessons": [
+    {
+      "id": "les-ai-intro",
+      "sectionId": "sec-ai-foundations",
+      "courseId": "course-ai-agentic-mastery",
+      "title": "1.1 System Architecture & Tool Integration Blueprint",
+      "type": "video",
+      "videoUrl": "https://www.youtube.com/embed/dQw4w9WgXcQ",
+      "duration": "24 mins",
+      "durationSeconds": 1440,
+      "isFree": 1,
+      "isPublished": 1,
+      "createdAt": "2026-11-07T17:36:46.780Z",
+      "updatedAt": "2026-11-07T17:36:46.780Z"
+    },
+    {
+      "id": "les-ai-orchestration",
+      "sectionId": "sec-ai-foundations",
+      "courseId": "course-ai-agentic-mastery",
+      "title": "1.2 Implementing Multi-Agent Decision Loops & State Graphs",
+      "type": "video",
+      "videoUrl": "https://www.youtube.com/embed/dQw4w9WgXcQ",
+      "duration": "38 mins",
+      "durationSeconds": 2280,
+      "isFree": 0,
+      "isPublished": 1,
+      "createdAt": "2026-11-07T17:36:46.781Z",
+      "updatedAt": "2026-11-07T17:36:46.781Z"
+    }
+  ],
+  "enrollments": [],
+  "progress": [],
+  "quizzes": [
+    {
+      "id": "quiz-ai-m1",
+      "courseId": "course-ai-agentic-mastery",
+      "title": "Agentic Systems Mid-Module Evaluation",
+      "description": "Test your grasp on tool calling, latency trade-offs, and multi-agent coordination topologies.",
+      "duration": 30,
+      "totalMarks": 20,
+      "passingMarks": 10,
+      "isPublished": true,
+      "createdAt": "2026-11-07T17:36:46.794Z",
+      "updatedAt": "2026-11-07T17:36:46.794Z"
+    }
+  ],
+  "questions": [
+    {
+      "id": "q1-ai",
+      "quizId": "quiz-ai-m1",
+      "questionText": "What is the primary role of an Orchestrator Agent in a hierarchical multi-agent pattern?",
+      "type": "MCQ",
+      "options": [
+        "Direct client-side UI rendering",
+        "Decomposing high-level tasks and delegating to specialist subagents",
+        "Operating exclusively as a relational database storage engine",
+        "Generating static CSS assets"
+      ],
+      "correctAnswer": "1",
+      "explanation": "The Orchestrator agent evaluates incoming complex goals, breaks them into discrete subtasks, and routes them to dedicated specialized agents.",
+      "marks": 10,
+      "orderIndex": 1,
+      "createdAt": "2026-11-07T17:36:46.806Z"
+    },
+    {
+      "id": "q2-ai",
+      "quizId": "quiz-ai-m1",
+      "questionText": "Why is idempotency essential in payment and order completion endpoints?",
+      "type": "MCQ",
+      "options": [
+        "To increase client bundle footprint",
+        "To prevent double-charging or repeated duplicate enrollments upon network retries",
+        "To bypass HTTPS TLS handshake certificates",
+        "To eliminate JWT cookie storage"
+      ],
+      "correctAnswer": "1",
+      "explanation": "Idempotency keys ensure that identical retry requests due to network blips or timeouts process exactly once without duplicating financial side effects.",
+      "marks": 10,
+      "orderIndex": 2,
+      "createdAt": "2026-11-07T17:36:46.819Z"
+    }
+  ],
+  "quizAttempts": [],
+  "assignments": [],
+  "assignmentSubmissions": [],
+  "faculty": [],
+  "leads": [],
+  "queries": [],
+  "payments": [],
+  "chatMessages": []
+}

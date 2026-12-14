@@ -59,7 +59,7 @@ export default function UniversitySignUp() {
           <h3 className="font-heading font-bold text-slate-900 mb-4">Your Institution Gets:</h3>
           <div className="grid md:grid-cols-3 gap-4">
             {[
-              { icon: Shield, title: "AI Proctoring", desc: "TCS iON Standard" },
+              { icon: Shield, title: "AI Proctoring", desc: "Industry-Level Standard" },
               { icon: Award, title: "Certified Courses", desc: "Industry Recognized" },
               { icon: BarChart3, title: "Analytics Dashboard", desc: "Track Student Progress" },
             ].map(benefit => (

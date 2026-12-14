@@ -205,8 +205,11 @@ export async function publishProctorEvent(event: any): Promise<void> {
 export function subscribeToProctorEvents(
   callback: (event: any) => void
 ): () => void {
+  if (!process.env.REDIS_URL && !process.env.REDIS_HOST && process.env.NODE_ENV === 'production') {
+    return () => {};
+  }
   const subscriber = redis.duplicate();
-  subscriber.subscribe(PROCTOR_CHANNEL);
+  subscriber.subscribe(PROCTOR_CHANNEL).catch(() => {});
 
   subscriber.on('message', (channel, message) => {
     if (channel === PROCTOR_CHANNEL) {

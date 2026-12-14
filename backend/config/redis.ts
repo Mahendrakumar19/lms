@@ -72,21 +72,51 @@ export async function closeRedis(): Promise<void> {
 const SESSION_TTL = 86400; // 24 hours
 const SESSION_PREFIX = 'session:';
 
+const memorySessions = new Map<string, { data: any; expiresAt: number }>();
+
 export async function setSession(sessionId: string, data: any, ttl = SESSION_TTL): Promise<void> {
-  await redis.setex(`${SESSION_PREFIX}${sessionId}`, ttl, JSON.stringify(data));
+  if (redis.status === 'ready') {
+    try {
+      await redis.setex(`${SESSION_PREFIX}${sessionId}`, ttl, JSON.stringify(data));
+      return;
+    } catch {}
+  }
+  memorySessions.set(sessionId, { data, expiresAt: Date.now() + ttl * 1000 });
 }
 
 export async function getSession(sessionId: string): Promise<any | null> {
-  const data = await redis.get(`${SESSION_PREFIX}${sessionId}`);
-  return data ? JSON.parse(data) : null;
+  if (redis.status === 'ready') {
+    try {
+      const data = await redis.get(`${SESSION_PREFIX}${sessionId}`);
+      return data ? JSON.parse(data) : null;
+    } catch {}
+  }
+  const entry = memorySessions.get(sessionId);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    memorySessions.delete(sessionId);
+    return null;
+  }
+  return entry.data;
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
-  await redis.del(`${SESSION_PREFIX}${sessionId}`);
+  memorySessions.delete(sessionId);
+  if (redis.status === 'ready') {
+    try {
+      await redis.del(`${SESSION_PREFIX}${sessionId}`);
+    } catch {}
+  }
 }
 
 export async function extendSession(sessionId: string, ttl = SESSION_TTL): Promise<void> {
-  await redis.expire(`${SESSION_PREFIX}${sessionId}`, ttl);
+  const entry = memorySessions.get(sessionId);
+  if (entry) entry.expiresAt = Date.now() + ttl * 1000;
+  if (redis.status === 'ready') {
+    try {
+      await redis.expire(`${SESSION_PREFIX}${sessionId}`, ttl);
+    } catch {}
+  }
 }
 
 // ============================================

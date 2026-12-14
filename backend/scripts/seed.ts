@@ -192,4 +192,6 @@ export async function seedDatabase() {
   console.log('🎉 Seeding successfully finished!');
 }
 
-seed().catch(console.error);
+if (require.main === module) {
+  seedDatabase().catch(console.error);
+}

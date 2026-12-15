@@ -38,7 +38,7 @@ export default function SiteHeader({ dark = false }: SiteHeaderProps) {
             logo={<span className="font-heading font-extrabold tracking-tight text-white text-base">NG-LMS</span>}
             logoAlt="NG-LMS"
             logoHref="/"
-            linkComponent={Link}
+            linkComponent={Link as any}
             cta={
               isAuthenticated
                 ? { label: 'Dashboard', href: dashboardHref }

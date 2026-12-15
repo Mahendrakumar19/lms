@@ -15,6 +15,8 @@ import { generateOTP, hashOTP, verifyOTPHash, otpExpiry, MAX_OTP_ATTEMPTS } from
 import { sendOTPEmail } from '../services/email';
 import { authDB } from '../dbPostgres';
 import { pool } from '../config/database';
+import { requireAdmin } from '../middleware/role';
+import { orgOf, loadUserInOrg } from '../services/tenant';
 
 const router = Router();
 
@@ -577,10 +579,11 @@ router.post('/reset-password', authLimiter, async (req: Request, res: Response) 
   }
 });
 
-// GET /api/auth/users (admin)
-router.get('/users', async (req: Request, res: Response) => {
+// User administration: admins only, limited to their own organization
+// GET /api/auth/users
+router.get('/users', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
-    const list = await authDB.getUsersWithEnrollments();
+    const list = await authDB.getUsersWithEnrollments(orgOf(req));
     res.json(list);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -588,10 +591,15 @@ router.get('/users', async (req: Request, res: Response) => {
 });
 
 // PUT /api/auth/users/:id/status
-router.put('/users/:id/status', async (req: Request, res: Response) => {
+router.put('/users/:id/status', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const { isActive } = req.body;
   try {
+    const { failure } = await loadUserInOrg(id, orgOf(req));
+    if (failure) {
+      res.status(failure.status).json(failure.body);
+      return;
+    }
     const ok = await authDB.updateUserActiveStatus(id, isActive);
     res.json({ success: ok });
   } catch (err: any) {
@@ -600,7 +608,7 @@ router.put('/users/:id/status', async (req: Request, res: Response) => {
 });
 
 // PUT /api/auth/users/:id/role
-router.put('/users/:id/role', async (req: Request, res: Response) => {
+router.put('/users/:id/role', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const { role } = req.body;
   if (!['student', 'faculty', 'admin'].includes(role)) {
@@ -608,9 +616,9 @@ router.put('/users/:id/role', async (req: Request, res: Response) => {
     return;
   }
   try {
-    const user = await authDB.findUserById(id);
-    if (!user) {
-      res.status(404).json({ success: false, error: 'User not found' });
+    const { failure } = await loadUserInOrg(id, orgOf(req));
+    if (failure) {
+      res.status(failure.status).json(failure.body);
       return;
     }
     await authDB.updateProfile(id, { role });
@@ -621,9 +629,14 @@ router.put('/users/:id/role', async (req: Request, res: Response) => {
 });
 
 // DELETE /api/auth/users/:id
-router.delete('/users/:id', async (req: Request, res: Response) => {
+router.delete('/users/:id', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   try {
+    const { failure } = await loadUserInOrg(id, orgOf(req));
+    if (failure) {
+      res.status(failure.status).json(failure.body);
+      return;
+    }
     const ok = await authDB.deleteUser(id);
     res.json({ success: ok });
   } catch (err: any) {

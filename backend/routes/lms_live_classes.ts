@@ -106,7 +106,7 @@ router.get('/live-classes/upcoming', authenticate, requireStudent, async (req: A
     const now = new Date().toISOString();
 
     // Get user's enrolled courses
-    const enrollments = await lmsDB.getUserEnrollments(userId);
+    const enrollments = await lmsDB.getUserEnrollments(userId, req.user!.organizationId || 'default-org');
     const courseIds = enrollments.map(e => e.courseId);
 
     // Get live classes for enrolled courses

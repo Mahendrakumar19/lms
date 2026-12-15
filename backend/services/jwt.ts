@@ -11,6 +11,7 @@ export interface TokenPayload {
   email: string;
   role: 'student' | 'faculty' | 'admin';
   sessionId: string;
+  organizationId?: string;
 }
 
 export function signAccessToken(payload: TokenPayload): string {

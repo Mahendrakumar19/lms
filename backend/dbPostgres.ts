@@ -53,6 +53,14 @@ export async function initializeDatabase(): Promise<void> {
       await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS organization_id VARCHAR(64) DEFAULT \'default-org\'');
       await execute('ALTER TABLE enrollments ADD COLUMN IF NOT EXISTS organization_id VARCHAR(64) DEFAULT \'default-org\'');
       await execute('ALTER TABLE payments ADD COLUMN IF NOT EXISTS organization_id VARCHAR(64) DEFAULT \'default-org\'');
+      await execute('ALTER TABLE faculty ADD COLUMN IF NOT EXISTS organization_id VARCHAR(64) DEFAULT \'default-org\'');
+
+      // Backfill NULL or orphaned organization_id values safely
+      for (const tbl of ['users', 'courses', 'enrollments', 'payments']) {
+        await execute(`UPDATE ${tbl} SET organization_id = 'default-org' WHERE organization_id IS NULL OR organization_id NOT IN (SELECT id FROM organizations)`);
+        await execute(`CREATE INDEX IF NOT EXISTS idx_${tbl}_organization_id ON ${tbl}(organization_id)`);
+        await execute(`DO $$ BEGIN ALTER TABLE ${tbl} ADD CONSTRAINT fk_${tbl}_organization FOREIGN KEY (organization_id) REFERENCES organizations(id); EXCEPTION WHEN duplicate_object THEN NULL; END $$;`);
+      }
     } catch {}
 
     // Ensure online_exam_sessions exists
@@ -255,6 +263,7 @@ export const authDB = {
     return query(`
       SELECT
         id, full_name as "fullName", email, mobile, role,
+        organization_id as "organizationId",
         is_active as "isActive", is_email_verified as "isEmailVerified",
         target_exam as "targetExam", created_at as "createdAt", updated_at as "updatedAt",
         last_login_at as "lastLoginAt"
@@ -267,6 +276,7 @@ export const authDB = {
     return queryOne(`
       SELECT
         id, full_name as "fullName", email, mobile, role,
+        organization_id as "organizationId",
         is_active as "isActive", is_email_verified as "isEmailVerified",
         target_exam as "targetExam", created_at as "createdAt", updated_at as "updatedAt",
         last_login_at as "lastLoginAt"
@@ -275,7 +285,7 @@ export const authDB = {
     );
   },
 
-  async getUsersWithEnrollments(): Promise<any[]> {
+  async getUsersWithEnrollments(organizationId: string): Promise<any[]> {
     return query(`
       SELECT
         u.id, u.full_name as "fullName", u.email, u.mobile, u.role,
@@ -284,9 +294,10 @@ export const authDB = {
         COUNT(DISTINCT e.course_id) as "enrolledCourses"
       FROM users u
       LEFT JOIN enrollments e ON e.user_id = u.id AND e.status = 'ACTIVE'
+      WHERE COALESCE(u.organization_id, 'default-org') = $1
       GROUP BY u.id
       ORDER BY u.created_at DESC
-    `);
+    `, [organizationId]);
   },
 
   // OTP Management
@@ -385,6 +396,22 @@ interface LiveClassMethods {
   getCurrentLiveClassSession(liveClassId: string, userId: string): Promise<any | null>;
 }
 
+// Raised when a write would link records that belong to different organizations.
+export class TenantMismatchError extends Error {
+  status = 403;
+  code = 'TENANT_MISMATCH';
+  constructor(message = 'Cross-organization access denied') {
+    super(message);
+    this.name = 'TenantMismatchError';
+  }
+}
+
+// razorpay_signature is deliberately left out: it must never reach an API response.
+const PAYMENT_COLUMNS = `
+  p.id, p.user_id, p.course_id, p.razorpay_order_id, p.razorpay_payment_id,
+  p.amount, p.currency, p.status, p.method, p.email, p.contact, p.fee, p.tax,
+  p.error_code, p.error_description, p.organization_id, p.created_at, p.updated_at`;
+
 export const lmsDB: any = {
   // COURSES
   async getCourses(includeUnpublished = false): Promise<any[]> {
@@ -392,14 +419,16 @@ export const lmsDB: any = {
       ? `SELECT
           c.id, c.title, c.description, c.type, c.slug, c.duration, c.fee, c.price,
           c.discounted_price as "discountedPrice", c.thumbnail_url as "thumbnailUrl",
-          c.badge, c.is_published as "isPublished", c.created_at as "createdAt",
+          c.badge, c.is_published as "isPublished", c.organization_id as "organizationId",
+          c.instructor_id as "instructorId", c.created_at as "createdAt",
           c.updated_at as "updatedAt",
           COALESCE((SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id AND e.status = 'ACTIVE'), 0)::int as enrollments
         FROM courses c ORDER BY c.created_at DESC`
       : `SELECT
           c.id, c.title, c.description, c.type, c.slug, c.duration, c.fee, c.price,
           c.discounted_price as "discountedPrice", c.thumbnail_url as "thumbnailUrl",
-          c.badge, c.is_published as "isPublished", c.created_at as "createdAt",
+          c.badge, c.is_published as "isPublished", c.organization_id as "organizationId",
+          c.instructor_id as "instructorId", c.created_at as "createdAt",
           c.updated_at as "updatedAt",
           COALESCE((SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id AND e.status = 'ACTIVE'), 0)::int as enrollments
         FROM courses c WHERE c.is_published = true ORDER BY c.created_at DESC`;
@@ -410,7 +439,8 @@ export const lmsDB: any = {
     const cols = `
       id, title, description, type, slug, duration, fee, price,
       discounted_price as "discountedPrice", thumbnail_url as "thumbnailUrl",
-      badge, is_published as "isPublished", created_at as "createdAt",
+      badge, is_published as "isPublished", organization_id as "organizationId",
+      instructor_id as "instructorId", created_at as "createdAt",
       updated_at as "updatedAt"
     `;
     // Check if id is a valid UUID format before querying
@@ -430,11 +460,12 @@ export const lmsDB: any = {
     const course = { id, ...data, createdAt: now, updatedAt: now, isPublished: data.isPublished ?? true };
 
     await execute(
-      `INSERT INTO courses (id, title, description, type, slug, duration, fee, price, discounted_price, thumbnail_url, badge, is_published, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      `INSERT INTO courses (id, title, description, type, slug, duration, fee, price, discounted_price, thumbnail_url, badge, is_published, organization_id, instructor_id, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
       [course.id, course.title, course.description || '', course.type || 'course', course.slug || course.id,
        course.duration || '', course.fee || '', course.price || 0, course.discountedPrice || null,
-       course.thumbnailUrl || null, course.badge || null, course.isPublished, now, now]
+       course.thumbnailUrl || null, course.badge || null, course.isPublished,
+       course.organizationId || 'default-org', course.instructorId || null, now, now]
     );
     return course;
   },
@@ -603,60 +634,89 @@ export const lmsDB: any = {
   },
 
   // ENROLLMENTS
+  // organizationId must always come from the authenticated server-side context.
   async isEnrolled(userId: string, courseId: string): Promise<boolean> {
-    const result = await queryOne('SELECT id FROM enrollments WHERE user_id = $1 AND course_id = $2 AND status = \'ACTIVE\' LIMIT 1', [userId, courseId]);
+    const result = await queryOne(
+      `SELECT e.id FROM enrollments e
+       JOIN users u ON u.id = e.user_id
+       JOIN courses c ON c.id = e.course_id
+       WHERE e.user_id = $1 AND e.course_id = $2 AND e.status = 'ACTIVE'
+         AND COALESCE(u.organization_id, 'default-org') = COALESCE(c.organization_id, 'default-org')
+       LIMIT 1`,
+      [userId, courseId]
+    );
     return !!result;
   },
 
-  async createEnrollment(userId: string, courseId: string, paymentOrderId: any, amountPaid: number): Promise<any> {
+  async createEnrollment(userId: string, courseId: string, paymentOrderId: any, amountPaid: number, organizationId: string): Promise<any> {
+    if (!organizationId) throw new TenantMismatchError('Organization context is required');
     const now = new Date().toISOString();
     const id = uuidv4();
-    const enrollment = { id, userId, courseId, paymentOrderId, amountPaid, enrolledAt: now, status: 'ACTIVE' };
 
-    await execute(
-      'INSERT INTO enrollments (id, user_id, course_id, payment_order_id, amount_paid, enrolled_at, status) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-      [id, userId, courseId, paymentOrderId || null, amountPaid || 0, now, 'ACTIVE']
+    // The user and the course must both belong to organizationId, or nothing is inserted.
+    const result = await execute(
+      `INSERT INTO enrollments (id, user_id, course_id, payment_order_id, amount_paid, enrolled_at, status, organization_id, created_at, updated_at)
+       SELECT $1::varchar, u.id, c.id, $4::varchar, $5::float8, $6::timestamp, 'ACTIVE', $7::varchar, $6::timestamp, $6::timestamp
+       FROM users u CROSS JOIN courses c
+       WHERE u.id = $2 AND c.id = $3
+         AND COALESCE(u.organization_id, 'default-org') = $7::varchar
+         AND COALESCE(c.organization_id, 'default-org') = $7::varchar`,
+      [id, userId, courseId, paymentOrderId || null, amountPaid || 0, now, organizationId]
     );
-    return enrollment;
+    if (!result.rowCount) throw new TenantMismatchError();
+    return { id, userId, courseId, paymentOrderId, amountPaid, organizationId, enrolledAt: now, status: 'ACTIVE' };
   },
 
-  async deleteEnrollment(userId: string, courseId: string): Promise<boolean> {
-    const result = await execute('DELETE FROM enrollments WHERE user_id = $1 AND course_id = $2', [userId, courseId]);
-    return result.rowCount > 0;
+  async deleteEnrollment(userId: string, courseId: string, organizationId: string): Promise<boolean> {
+    const result = await execute(
+      `DELETE FROM enrollments WHERE user_id = $1 AND course_id = $2 AND COALESCE(organization_id, 'default-org') = $3`,
+      [userId, courseId, organizationId]
+    );
+    return (result.rowCount || 0) > 0;
   },
 
-  async getUserEnrollments(userId: string): Promise<any[]> {
+  async getUserEnrollments(userId: string, organizationId: string): Promise<any[]> {
     return query(`
       SELECT e.*, c.title, c.description, c.thumbnail_url, c.duration, c.type, c.slug
       FROM enrollments e
       JOIN courses c ON c.id = e.course_id
       WHERE e.user_id = $1 AND e.status = 'ACTIVE'
+        AND COALESCE(e.organization_id, 'default-org') = $2
+        AND COALESCE(c.organization_id, 'default-org') = $2
       ORDER BY e.enrolled_at DESC
-    `, [userId]);
+    `, [userId, organizationId]);
   },
 
-  async getCourseEnrollments(courseId: string): Promise<any[]> {
+  async getCourseEnrollments(courseId: string, organizationId: string): Promise<any[]> {
     return query(`
       SELECT e.* FROM enrollments e
+      JOIN courses c ON c.id = e.course_id
       WHERE e.course_id = $1 AND e.status = 'ACTIVE'
+        AND COALESCE(e.organization_id, 'default-org') = $2
+        AND COALESCE(c.organization_id, 'default-org') = $2
       ORDER BY e.enrolled_at DESC
-    `, [courseId]);
+    `, [courseId, organizationId]);
   },
 
-  async getEnrollments(limit = 100, offset = 0): Promise<any[]> {
+  async getEnrollments(organizationId: string, limit = 100, offset = 0): Promise<any[]> {
     return query(`
       SELECT * FROM enrollments
-      WHERE status = 'ACTIVE'
+      WHERE status = 'ACTIVE' AND COALESCE(organization_id, 'default-org') = $1
       ORDER BY enrolled_at DESC
-      LIMIT $1 OFFSET $2
-    `, [limit, offset]);
+      LIMIT $2 OFFSET $3
+    `, [organizationId, limit, offset]);
   },
 
-  async getSystemStats(): Promise<any> {
+  async getSystemStats(organizationId: string): Promise<any> {
     const [totalUsers, totalEnrollments, activeUsers24h] = await Promise.all([
-      queryOne('SELECT COUNT(*) as cnt FROM users'),
-      queryOne('SELECT COUNT(*) as cnt FROM enrollments WHERE status = \'ACTIVE\''),
-      queryOne(`SELECT COUNT(DISTINCT student_id) as cnt FROM course_progress WHERE updated_at > NOW() - INTERVAL '24 hours'`)
+      queryOne(`SELECT COUNT(*) as cnt FROM users WHERE COALESCE(organization_id, 'default-org') = $1`, [organizationId]),
+      queryOne(`SELECT COUNT(*) as cnt FROM enrollments WHERE status = 'ACTIVE' AND COALESCE(organization_id, 'default-org') = $1`, [organizationId]),
+      queryOne(
+        `SELECT COUNT(DISTINCT cp.student_id) as cnt FROM course_progress cp
+         JOIN users u ON u.id = cp.student_id
+         WHERE cp.updated_at > NOW() - INTERVAL '24 hours' AND COALESCE(u.organization_id, 'default-org') = $1`,
+        [organizationId]
+      )
     ]);
     return {
       totalUsers: parseInt(totalUsers?.cnt || '0'),
@@ -946,69 +1006,224 @@ export const lmsDB: any = {
     return attempt;
   },
 
-  async getTestSeriesEnrolledStudents(testSeriesId: string): Promise<any[]> {
+  async getTestSeriesEnrolledStudents(testSeriesId: string, organizationId: string): Promise<any[]> {
     return query(`
       SELECT u.id, u.full_name, u.email, u.mobile, e.enrolled_at, e.amount_paid
-      FROM enrollments e JOIN users u ON u.id = e.user_id
-      WHERE e.course_id = $1 AND e.status = 'ACTIVE' ORDER BY e.enrolled_at DESC
-    `, [testSeriesId]);
+      FROM enrollments e
+      JOIN users u ON u.id = e.user_id
+      JOIN courses c ON c.id = e.course_id
+      WHERE e.course_id = $1 AND e.status = 'ACTIVE'
+        AND COALESCE(e.organization_id, 'default-org') = $2
+        AND COALESCE(u.organization_id, 'default-org') = $2
+        AND COALESCE(c.organization_id, 'default-org') = $2
+      ORDER BY e.enrolled_at DESC
+    `, [testSeriesId, organizationId]);
   },
 
   // PAYMENTS
+  // organizationId must always come from the authenticated server-side context.
   async createPayment(data: any): Promise<any> {
+    if (!data.organizationId) throw new TenantMismatchError('Organization context is required');
     const now = new Date().toISOString();
     const payment = { id: data.id || uuidv4(), ...data, createdAt: now };
 
-    await execute(
-      'INSERT INTO payments (id, user_id, course_id, razorpay_order_id, razorpay_payment_id, amount, currency, status, method, email, contact, fee, tax, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)',
-      [payment.id, payment.userId, payment.courseId, payment.razorpayOrderId, payment.razorpayPaymentId || null, payment.amount, payment.currency || 'INR', payment.status || 'CREATED', payment.method || null, payment.email || null, payment.contact || null, payment.fee || null, payment.tax || null, now]
+    // The payer, and the course when there is one, must both belong to organizationId.
+    const result = await execute(
+      `INSERT INTO payments (id, user_id, course_id, razorpay_order_id, razorpay_payment_id, amount, currency, status, method, email, contact, fee, tax, organization_id, created_at, updated_at)
+       SELECT $1::varchar, u.id, $3::varchar, $4::varchar, $5::varchar, $6::float8, $7::varchar, $8::varchar, $9::varchar,
+              $10::varchar, $11::varchar, $12::float8, $13::float8, $14::varchar, $15::timestamp, $15::timestamp
+       FROM users u
+       WHERE u.id = $2
+         AND COALESCE(u.organization_id, 'default-org') = $14::varchar
+         AND ($3::varchar IS NULL OR EXISTS (
+           SELECT 1 FROM courses c WHERE c.id = $3::varchar AND COALESCE(c.organization_id, 'default-org') = $14::varchar
+         ))`,
+      [payment.id, payment.userId, payment.courseId || null, payment.razorpayOrderId, payment.razorpayPaymentId || null,
+       payment.amount, payment.currency || 'INR', payment.status || 'CREATED', payment.method || null, payment.email || null,
+       payment.contact || null, payment.fee || null, payment.tax || null, payment.organizationId, now]
     );
+    if (!result.rowCount) throw new TenantMismatchError();
     return payment;
   },
 
-  async updatePayment(id: string, data: any): Promise<void> {
-    // Try to update by UUID id first, if not found try by razorpay_order_id
-    await execute(
-      'UPDATE payments SET status = $1, razorpay_payment_id = $2, razorpay_signature = $3, updated_at = $4 WHERE id = $5',
-      [data.status, data.razorpayPaymentId || null, data.razorpaySignature || null, new Date().toISOString(), id]
+  async updatePayment(id: string, data: any, organizationId: string): Promise<boolean> {
+    const result = await execute(
+      `UPDATE payments SET status = $1, razorpay_payment_id = $2, razorpay_signature = $3, updated_at = $4
+       WHERE id = $5 AND COALESCE(organization_id, 'default-org') = $6`,
+      [data.status, data.razorpayPaymentId || null, data.razorpaySignature || null, new Date().toISOString(), id, organizationId]
+    );
+    return (result.rowCount || 0) > 0;
+  },
+
+  // Unscoped on purpose: callers must compare organization_id with the caller's own.
+  async getPaymentById(id: string): Promise<any | null> {
+    return queryOne(
+      `SELECT ${PAYMENT_COLUMNS}, u.full_name, u.email as user_email, c.title as course_title
+       FROM payments p
+       JOIN users u ON u.id = p.user_id
+       LEFT JOIN courses c ON c.id = p.course_id
+         AND COALESCE(c.organization_id, 'default-org') = COALESCE(p.organization_id, 'default-org')
+       WHERE p.id = $1`,
+      [id]
     );
   },
 
+  // Unscoped on purpose: callers must compare organization_id with the caller's own.
   async findPaymentByRazorpayOrderId(orderId: string): Promise<any | null> {
-    return queryOne('SELECT * FROM payments WHERE razorpay_order_id = $1 LIMIT 1', [orderId]);
+    return queryOne(`SELECT ${PAYMENT_COLUMNS} FROM payments p WHERE p.razorpay_order_id = $1 LIMIT 1`, [orderId]);
   },
 
-  async getPaymentsByUser(userId: string): Promise<any[]> {
-    return query('SELECT p.*, c.title as course_title FROM payments p LEFT JOIN courses c ON c.id = p.course_id WHERE p.user_id = $1 ORDER BY p.created_at DESC', [userId]);
+  async getPaymentsByUser(userId: string, organizationId: string): Promise<any[]> {
+    return query(
+      `SELECT ${PAYMENT_COLUMNS}, c.title as course_title
+       FROM payments p
+       LEFT JOIN courses c ON c.id = p.course_id AND COALESCE(c.organization_id, 'default-org') = $2
+       WHERE p.user_id = $1 AND COALESCE(p.organization_id, 'default-org') = $2
+       ORDER BY p.created_at DESC`,
+      [userId, organizationId]
+    );
   },
 
-  async getAllPayments(): Promise<any[]> {
-    return query('SELECT p.*, u.full_name, u.email, c.title as course_title FROM payments p LEFT JOIN users u ON u.id = p.user_id LEFT JOIN courses c ON c.id = p.course_id ORDER BY p.created_at DESC');
+  async getAllPayments(organizationId: string): Promise<any[]> {
+    return query(
+      `SELECT ${PAYMENT_COLUMNS}, u.full_name, u.email as user_email, c.title as course_title
+       FROM payments p
+       LEFT JOIN users u ON u.id = p.user_id AND COALESCE(u.organization_id, 'default-org') = $1
+       LEFT JOIN courses c ON c.id = p.course_id AND COALESCE(c.organization_id, 'default-org') = $1
+       WHERE COALESCE(p.organization_id, 'default-org') = $1
+       ORDER BY p.created_at DESC`,
+      [organizationId]
+    );
+  },
+
+  /**
+   * Marks the payment behind a Razorpay order as paid and enrolls its owner, atomically.
+   * User, course and organization always come from the stored row, never from the caller;
+   * `expect` only narrows what may be settled.
+   */
+  async settlePayment(input: {
+    orderId: string; paymentId: string; signature?: string | null;
+    expect?: { userId?: string; organizationId?: string; courseId?: string; amount?: number; currency?: string };
+  }): Promise<{ ok: boolean; reason?: string; payment?: any; alreadySettled?: boolean }> {
+    const { orderId, paymentId, signature, expect = {} } = input;
+    return withTransaction(async (client) => {
+      const { rows } = await client.query(
+        `SELECT p.id, p.user_id, p.course_id, p.amount, p.currency, p.status, p.razorpay_payment_id,
+                COALESCE(p.organization_id, 'default-org') AS payment_org,
+                COALESCE(u.organization_id, 'default-org') AS user_org,
+                CASE WHEN c.id IS NULL THEN NULL ELSE COALESCE(c.organization_id, 'default-org') END AS course_org
+         FROM payments p
+         JOIN users u ON u.id = p.user_id
+         LEFT JOIN courses c ON c.id = p.course_id
+         WHERE p.razorpay_order_id = $1
+         FOR UPDATE OF p`,
+        [orderId]
+      );
+      if (rows.length === 0) return { ok: false, reason: 'PAYMENT_NOT_FOUND' };
+      if (rows.length > 1) return { ok: false, reason: 'AMBIGUOUS_ORDER' };
+      const row = rows[0];
+
+      if (
+        (expect.organizationId !== undefined && expect.organizationId !== row.payment_org) ||
+        row.user_org !== row.payment_org ||
+        (row.course_org !== null && row.course_org !== row.payment_org)
+      ) return { ok: false, reason: 'TENANT_MISMATCH' };
+      if (expect.userId !== undefined && expect.userId !== row.user_id) return { ok: false, reason: 'OWNER_MISMATCH' };
+      if (expect.courseId !== undefined && expect.courseId !== row.course_id) return { ok: false, reason: 'COURSE_MISMATCH' };
+      if (
+        (expect.amount !== undefined && Number(expect.amount) !== Number(row.amount)) ||
+        (expect.currency !== undefined && String(expect.currency).toUpperCase() !== row.currency)
+      ) return { ok: false, reason: 'AMOUNT_MISMATCH' };
+
+      const payment = { id: row.id, userId: row.user_id, courseId: row.course_id, organizationId: row.payment_org, amount: Number(row.amount) };
+      if (row.status === 'PAID') {
+        return row.razorpay_payment_id === paymentId
+          ? { ok: true, payment, alreadySettled: true }
+          : { ok: false, reason: 'ALREADY_SETTLED' };
+      }
+      if (!['CREATED', 'FAILED'].includes(row.status)) return { ok: false, reason: 'INVALID_STATE' };
+
+      const now = new Date().toISOString();
+      await client.query(
+        `UPDATE payments SET status = 'PAID', razorpay_payment_id = $1, razorpay_signature = $2,
+                error_code = NULL, error_description = NULL, updated_at = $3 WHERE id = $4`,
+        [paymentId, signature || null, now, row.id]
+      );
+      if (row.course_id) {
+        await client.query(
+          `INSERT INTO enrollments (id, user_id, course_id, payment_order_id, amount_paid, enrolled_at, status, organization_id, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', $7, $6, $6)
+           ON CONFLICT (user_id, course_id) DO UPDATE
+             SET status = 'ACTIVE', payment_order_id = EXCLUDED.payment_order_id,
+                 amount_paid = EXCLUDED.amount_paid, updated_at = EXCLUDED.updated_at
+             WHERE enrollments.status <> 'ACTIVE'`,
+          [uuidv4(), row.user_id, row.course_id, orderId, row.amount, now, row.payment_org]
+        );
+      }
+      return { ok: true, payment };
+    });
+  },
+
+  // Never downgrades a payment that has already been settled.
+  async markPaymentFailed(orderId: string, paymentId: string, errorCode?: string, errorDescription?: string): Promise<boolean> {
+    const result = await execute(
+      `UPDATE payments SET status = 'FAILED', razorpay_payment_id = $2, error_code = $3, error_description = $4, updated_at = $5
+       WHERE razorpay_order_id = $1 AND status IN ('CREATED', 'FAILED')`,
+      [orderId, paymentId, errorCode ? String(errorCode).slice(0, 50) : null, errorDescription || null, new Date().toISOString()]
+    );
+    return (result.rowCount || 0) > 0;
   },
 
   // FACULTY
-  async getFaculty(): Promise<any[]> {
-    return query('SELECT * FROM faculty WHERE is_active = true ORDER BY display_order ASC');
+  async getFaculty(organizationId?: string): Promise<any[]> {
+    if (organizationId) {
+      return query(
+        'SELECT *, organization_id AS "organizationId" FROM faculty WHERE is_active = true AND organization_id = $1 ORDER BY display_order ASC',
+        [organizationId]
+      );
+    }
+    return query('SELECT *, organization_id AS "organizationId" FROM faculty WHERE is_active = true AND organization_id = $1 ORDER BY display_order ASC', ['default-org']);
+  },
+
+  async getFacultyById(id: string, organizationId?: string): Promise<any | null> {
+    const rows = organizationId
+      ? await query('SELECT *, organization_id AS "organizationId" FROM faculty WHERE id = $1 AND organization_id = $2', [id, organizationId])
+      : await query('SELECT *, organization_id AS "organizationId" FROM faculty WHERE id = $1', [id]);
+    return rows[0] || null;
   },
 
   async createFaculty(data: any): Promise<any> {
     const now = new Date().toISOString();
-    const faculty = { id: data.id || uuidv4(), ...data, createdAt: now };
+    const orgId = data.organizationId || 'default-org';
+    const faculty = { id: data.id || uuidv4(), ...data, organizationId: orgId, createdAt: now };
 
     await execute(
-      'INSERT INTO faculty (id, name, role, bio, experience, avatar_url, display_order, is_active, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
-      [faculty.id, faculty.name, faculty.role, faculty.bio || '', faculty.experience || '', faculty.avatarUrl || '', faculty.displayOrder || 0, faculty.isActive !== false, now, now]
+      'INSERT INTO faculty (id, name, role, bio, experience, avatar_url, display_order, is_active, organization_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
+      [faculty.id, faculty.name, faculty.role, faculty.bio || '', faculty.experience || '', faculty.avatarUrl || '', faculty.displayOrder || 0, faculty.isActive !== false, orgId, now, now]
     );
     return faculty;
   },
 
-  async updateFaculty(id: string, data: any): Promise<void> {
-    await execute('UPDATE faculty SET name = $1, role = $2, bio = $3, experience = $4, avatar_url = $5, updated_at = $6 WHERE id = $7',
+  async updateFaculty(id: string, data: any, organizationId?: string): Promise<number> {
+    if (organizationId) {
+      const result = await execute(
+        'UPDATE faculty SET name = $1, role = $2, bio = $3, experience = $4, avatar_url = $5, updated_at = $6 WHERE id = $7 AND organization_id = $8',
+        [data.name, data.role, data.bio, data.experience, data.avatarUrl, new Date().toISOString(), id, organizationId]
+      );
+      return result.rowCount || 0;
+    }
+    const result = await execute('UPDATE faculty SET name = $1, role = $2, bio = $3, experience = $4, avatar_url = $5, updated_at = $6 WHERE id = $7',
       [data.name, data.role, data.bio, data.experience, data.avatarUrl, new Date().toISOString(), id]);
+    return result.rowCount || 0;
   },
 
-  async deleteFaculty(id: string): Promise<void> {
-    await execute('DELETE FROM faculty WHERE id = $1', [id]);
+  async deleteFaculty(id: string, organizationId?: string): Promise<number> {
+    if (organizationId) {
+      const result = await execute('DELETE FROM faculty WHERE id = $1 AND organization_id = $2', [id, organizationId]);
+      return result.rowCount || 0;
+    }
+    const result = await execute('DELETE FROM faculty WHERE id = $1', [id]);
+    return result.rowCount || 0;
   },
 
   // CHAT MESSAGES
@@ -1124,6 +1339,7 @@ export const lmsDB: any = {
       `SELECT e.*, c.* FROM enrollments e
        JOIN courses c ON c.id = e.course_id
        WHERE e.user_id = $1 AND e.status = 'active' AND (c.type = 'exam' OR c.type = 'entrance_exam')
+         AND COALESCE(e.organization_id, 'default-org') = COALESCE(c.organization_id, 'default-org')
        ORDER BY e.enrolled_at DESC`,
       [userId]
     );

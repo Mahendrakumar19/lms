@@ -1,17 +1,48 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
-import { authenticate, AuthRequest } from '../middleware/auth';
+import { authenticate, optionalAuth, AuthRequest } from '../middleware/auth';
 import { requireStudent, requireAdmin } from '../middleware/role';
 import { lmsDB, admissionDB, examSecurityDB } from '../dbPostgres';
+import { queryOne } from '../config/database';
+import { orgOf, belongsToOrg, crossOrg, loadCourseInOrg, loadUserInOrg } from '../services/tenant';
 
 const router = Router();
 
-// GET /api/lms/courses - Public: list all published courses
-router.get('/courses', async (req, res) => {
+async function verifyCourseOwnership(
+  courseId: string,
+  user: AuthRequest['user'],
+  res: Response
+): Promise<boolean> {
+  const course = await lmsDB.getCourseById(courseId);
+  if (!course) {
+    res.status(404).json({ success: false, error: 'Course not found' });
+    return false;
+  }
+  const role = String(user?.role || '').toUpperCase();
+  const userOrg = user?.organizationId || 'default-org';
+  // Checked before the admin shortcut: deleting a course cascades to its enrollments and payments.
+  if (course.organizationId && course.organizationId !== userOrg) {
+    res.status(403).json({ success: false, error: 'Cross-organization access denied' });
+    return false;
+  }
+  if (role === 'ADMIN') return true;
+  if (!course.instructorId || course.instructorId !== user?.userId) {
+    res.status(403).json({ success: false, error: 'Not authorized to modify this course' });
+    return false;
+  }
+  return true;
+}
+
+// GET /api/lms/courses - Public/Tenant-scoped: list courses
+router.get('/courses', optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const includeUnpublished = req.query.includeUnpublished === 'true';
+    const includeUnpublished = Boolean(req.user) && req.query.includeUnpublished === 'true';
     const courses = await lmsDB.getCourses(includeUnpublished);
-    res.json({ success: true, data: courses });
+    const userOrg = req.user?.organizationId || 'default-org';
+    const filtered = req.user
+      ? courses.filter((c: any) => !c.organizationId || c.organizationId === userOrg)
+      : courses.filter((c: any) => c.isPublished === true || c.isPublished === 1);
+    res.json({ success: true, data: filtered });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -20,20 +51,32 @@ router.get('/courses', async (req, res) => {
 // POST /api/lms/courses - Admin: create a course
 router.post('/courses', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
-    const course = await lmsDB.createCourse(req.body);
+    const course = await lmsDB.createCourse({
+      ...req.body,
+      organizationId: req.user?.organizationId || 'default-org',
+    });
     res.status(201).json({ success: true, data: course });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// GET /api/lms/courses/:id - Public: single course detail
-router.get('/courses/:id', async (req, res) => {
+// GET /api/lms/courses/:id - Public/Tenant-scoped: single course detail
+router.get('/courses/:id', optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { id: rawId } = req.params;
     const id = Array.isArray(rawId) ? rawId[0] : rawId;
     const course = await lmsDB.getCourseById(id);
     if (!course) {
+      res.status(404).json({ success: false, error: 'Course not found.', code: 'LMS_002' });
+      return;
+    }
+    const userOrg = req.user?.organizationId || 'default-org';
+    if (req.user && course.organizationId && course.organizationId !== userOrg) {
+      res.status(403).json({ success: false, error: 'Cross-organization access denied' });
+      return;
+    }
+    if (!req.user && course.isPublished !== true && course.isPublished !== 1) {
       res.status(404).json({ success: false, error: 'Course not found.', code: 'LMS_002' });
       return;
     }
@@ -44,10 +87,24 @@ router.get('/courses/:id', async (req, res) => {
 });
 
 // GET /api/lms/courses/:id/sections - Course curriculum with enrollment check
-router.get('/courses/:id/sections', async (req: Request, res: Response) => {
+router.get('/courses/:id/sections', optionalAuth, async (req: AuthRequest, res: Response) => {
   const { id: rawId } = req.params;
   const id = Array.isArray(rawId) ? rawId[0] : rawId;
   try {
+    const course = await lmsDB.getCourseById(id);
+    if (!course) {
+      res.status(404).json({ success: false, error: 'Course not found.', code: 'LMS_002' });
+      return;
+    }
+    const userOrg = req.user?.organizationId || 'default-org';
+    if (req.user && course.organizationId && course.organizationId !== userOrg) {
+      res.status(403).json({ success: false, error: 'Cross-organization access denied' });
+      return;
+    }
+    if (!req.user && course.isPublished !== true && course.isPublished !== 1) {
+      res.status(404).json({ success: false, error: 'Course not found.', code: 'LMS_002' });
+      return;
+    }
     let enrolled = false;
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -63,12 +120,6 @@ router.get('/courses/:id/sections', async (req: Request, res: Response) => {
       } catch {
         enrolled = false;
       }
-    }
-
-    const course = await lmsDB.getCourseById(id);
-    if (!course) {
-      res.status(404).json({ success: false, error: 'Course not found.', code: 'LMS_002' });
-      return;
     }
 
     const sections = await lmsDB.getSectionsByCourseId(id);
@@ -98,7 +149,12 @@ router.get('/courses/:id/sections', async (req: Request, res: Response) => {
 router.get('/enrollments/check/:courseId', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
-    const enrolled = await lmsDB.isEnrolled(req.user!.userId, courseId);
+    const { course, failure } = await loadCourseInOrg(courseId, orgOf(req));
+    if (failure) {
+      res.status(failure.status).json(failure.body);
+      return;
+    }
+    const enrolled = await lmsDB.isEnrolled(req.user!.userId, course.id);
     res.json({ success: true, data: { enrolled } });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -108,7 +164,7 @@ router.get('/enrollments/check/:courseId', authenticate, async (req: AuthRequest
 // GET /api/lms/enrollments/me
 router.get('/enrollments/me', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
   try {
-    const enrollments = await lmsDB.getUserEnrollments(req.user!.userId);
+    const enrollments = await lmsDB.getUserEnrollments(req.user!.userId, orgOf(req));
     res.json({ success: true, data: enrollments });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -124,13 +180,30 @@ router.post('/enrollments', authenticate, async (req: AuthRequest, res: Response
   }
 
   try {
-    const alreadyEnrolled = await lmsDB.isEnrolled(req.user!.userId, courseId);
+    const { course, failure } = await loadCourseInOrg(courseId, orgOf(req));
+    if (failure) {
+      res.status(failure.status).json(failure.body);
+      return;
+    }
+    // An enrollment may not cite an order that belongs to someone else.
+    const order = paymentOrderId ? await lmsDB.findPaymentByRazorpayOrderId(String(paymentOrderId)) : null;
+    if (order && !belongsToOrg(order, orgOf(req))) {
+      const denied = crossOrg();
+      res.status(denied.status).json(denied.body);
+      return;
+    }
+    if (order && order.user_id !== req.user!.userId) {
+      res.status(403).json({ success: false, error: 'This payment belongs to another account.', code: 'PAY_FORBIDDEN' });
+      return;
+    }
+
+    const alreadyEnrolled = await lmsDB.isEnrolled(req.user!.userId, course.id);
     if (alreadyEnrolled) {
       res.status(409).json({ success: false, error: 'Already enrolled in this course.', code: 'PAY_002' });
       return;
     }
 
-    const enrollment = await lmsDB.createEnrollment(req.user!.userId, courseId, paymentOrderId, amountPaid);
+    const enrollment = await lmsDB.createEnrollment(req.user!.userId, course.id, paymentOrderId, amountPaid, orgOf(req));
     res.status(201).json({ success: true, data: enrollment });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -138,19 +211,25 @@ router.post('/enrollments', authenticate, async (req: AuthRequest, res: Response
 });
 
 // POST /api/lms/admin/enrollments - Admin manual enrollment
-router.post('/admin/enrollments', async (req: Request, res: Response) => {
+router.post('/admin/enrollments', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   const { userId, courseId, amountPaid } = req.body;
   if (!userId || !courseId) {
     res.status(400).json({ success: false, error: 'userId and courseId are required.' });
     return;
   }
   try {
-    const alreadyEnrolled = await lmsDB.isEnrolled(userId, courseId);
+    const target = await loadUserInOrg(userId, orgOf(req));
+    const { course, failure } = target.failure ? { course: null, failure: target.failure } : await loadCourseInOrg(courseId, orgOf(req));
+    if (failure) {
+      res.status(failure.status).json(failure.body);
+      return;
+    }
+    const alreadyEnrolled = await lmsDB.isEnrolled(userId, course.id);
     if (alreadyEnrolled) {
       res.status(409).json({ success: false, error: 'User is already enrolled in this program.' });
       return;
     }
-    const enrollment = await lmsDB.createEnrollment(userId, courseId, 'ADMIN_MANUAL_ASSIGN', amountPaid || 0);
+    const enrollment = await lmsDB.createEnrollment(userId, course.id, 'ADMIN_MANUAL_ASSIGN', amountPaid || 0, orgOf(req));
     res.status(201).json({ success: true, data: enrollment });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -158,14 +237,20 @@ router.post('/admin/enrollments', async (req: Request, res: Response) => {
 });
 
 // DELETE /api/lms/admin/enrollments
-router.delete('/admin/enrollments', async (req: Request, res: Response) => {
+router.delete('/admin/enrollments', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   const { userId, courseId } = req.body;
   if (!userId || !courseId) {
     res.status(400).json({ success: false, error: 'userId and courseId are required.' });
     return;
   }
   try {
-    const ok = await lmsDB.deleteEnrollment(userId, courseId);
+    const target = await loadUserInOrg(userId, orgOf(req));
+    const { course, failure } = target.failure ? { course: null, failure: target.failure } : await loadCourseInOrg(courseId, orgOf(req));
+    if (failure) {
+      res.status(failure.status).json(failure.body);
+      return;
+    }
+    const ok = await lmsDB.deleteEnrollment(userId, course.id, orgOf(req));
     res.json({ success: ok });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -219,9 +304,10 @@ router.get('/analytics/me', authenticate, requireStudent, async (req: AuthReques
 });
 
 // PUT /api/lms/courses/:id
-router.put('/courses/:id', async (req: Request, res: Response) => {
+router.put('/courses/:id', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    if (!(await verifyCourseOwnership(id, req.user, res))) return;
     await lmsDB.updateCourse(id, req.body);
     res.json({ success: true, message: 'Course updated successfully' });
   } catch (err: any) {
@@ -230,9 +316,10 @@ router.put('/courses/:id', async (req: Request, res: Response) => {
 });
 
 // DELETE /api/lms/courses/:id
-router.delete('/courses/:id', async (req: Request, res: Response) => {
+router.delete('/courses/:id', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    if (!(await verifyCourseOwnership(id, req.user, res))) return;
     await lmsDB.deleteCourse(id);
     res.json({ success: true, message: 'Course deleted successfully' });
   } catch (err: any) {
@@ -241,10 +328,11 @@ router.delete('/courses/:id', async (req: Request, res: Response) => {
 });
 
 // POST /api/lms/courses/:courseId/sections
-router.post('/courses/:courseId/sections', async (req: Request, res: Response) => {
+router.post('/courses/:courseId/sections', authenticate, async (req: AuthRequest, res: Response) => {
   const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
   const { title } = req.body;
   try {
+    if (!(await verifyCourseOwnership(courseId, req.user, res))) return;
     const id = `sect-${courseId}-${Date.now()}`;
     const result = await lmsDB.createSection({ id, courseId, title, orderIndex: 1 });
     res.status(201).json({ success: true, data: result });
@@ -254,9 +342,15 @@ router.post('/courses/:courseId/sections', async (req: Request, res: Response) =
 });
 
 // PUT /api/lms/sections/:sectionId
-router.put('/sections/:sectionId', async (req: Request, res: Response) => {
+router.put('/sections/:sectionId', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     const sectionId = Array.isArray(req.params.sectionId) ? req.params.sectionId[0] : req.params.sectionId;
+    const sec = await queryOne<{ courseId: string }>('SELECT course_id as "courseId" FROM sections WHERE id = $1', [sectionId]);
+    if (!sec) {
+      res.status(404).json({ success: false, error: 'Section not found' });
+      return;
+    }
+    if (!(await verifyCourseOwnership(sec.courseId, req.user, res))) return;
     await lmsDB.updateSection(sectionId, req.body.title);
     res.json({ success: true, message: 'Section updated successfully' });
   } catch (err: any) {
@@ -265,9 +359,15 @@ router.put('/sections/:sectionId', async (req: Request, res: Response) => {
 });
 
 // DELETE /api/lms/sections/:sectionId
-router.delete('/sections/:sectionId', async (req: Request, res: Response) => {
+router.delete('/sections/:sectionId', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     const sectionId = Array.isArray(req.params.sectionId) ? req.params.sectionId[0] : req.params.sectionId;
+    const sec = await queryOne<{ courseId: string }>('SELECT course_id as "courseId" FROM sections WHERE id = $1', [sectionId]);
+    if (!sec) {
+      res.status(404).json({ success: false, error: 'Section not found' });
+      return;
+    }
+    if (!(await verifyCourseOwnership(sec.courseId, req.user, res))) return;
     await lmsDB.deleteSection(sectionId);
     res.json({ success: true, message: 'Section deleted successfully' });
   } catch (err: any) {
@@ -276,13 +376,19 @@ router.delete('/sections/:sectionId', async (req: Request, res: Response) => {
 });
 
 // POST /api/lms/sections/:sectionId/lessons
-router.post('/sections/:sectionId/lessons', async (req: Request, res: Response) => {
+router.post('/sections/:sectionId/lessons', authenticate, async (req: AuthRequest, res: Response) => {
   const sectionId = Array.isArray(req.params.sectionId) ? req.params.sectionId[0] : req.params.sectionId;
-  const { courseId, title, type, videoUrl, duration, liveClassType, liveScheduledAt, liveMeetingUrl, liveStatus, recordingUrl, isFree } = req.body;
+  const { title, type, videoUrl, duration, liveClassType, liveScheduledAt, liveMeetingUrl, liveStatus, recordingUrl, isFree } = req.body;
   try {
+    const sec = await queryOne<{ courseId: string }>('SELECT course_id as "courseId" FROM sections WHERE id = $1', [sectionId]);
+    if (!sec) {
+      res.status(404).json({ success: false, error: 'Section not found' });
+      return;
+    }
+    if (!(await verifyCourseOwnership(sec.courseId, req.user, res))) return;
     const id = `les-${sectionId}-${Date.now()}`;
     const lesson = await lmsDB.createLesson({
-      id, sectionId, courseId: courseId || '', title,
+      id, sectionId, courseId: sec.courseId, title,
       type: type || 'video', videoUrl: videoUrl || '',
       duration: duration || '10 mins', durationSeconds: 600,
       orderIndex: 1, isFree: isFree ? 1 : 0, isPublished: 1,
@@ -295,9 +401,15 @@ router.post('/sections/:sectionId/lessons', async (req: Request, res: Response) 
 });
 
 // PUT /api/lms/lessons/:lessonId
-router.put('/lessons/:lessonId', async (req: Request, res: Response) => {
+router.put('/lessons/:lessonId', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     const lessonId = Array.isArray(req.params.lessonId) ? req.params.lessonId[0] : req.params.lessonId;
+    const lesson = await lmsDB.getLessonById(lessonId);
+    if (!lesson) {
+      res.status(404).json({ success: false, error: 'Lesson not found' });
+      return;
+    }
+    if (!(await verifyCourseOwnership(lesson.courseId, req.user, res))) return;
     await lmsDB.updateLesson(lessonId, req.body);
     res.json({ success: true, message: 'Lesson updated successfully' });
   } catch (err: any) {
@@ -306,9 +418,15 @@ router.put('/lessons/:lessonId', async (req: Request, res: Response) => {
 });
 
 // DELETE /api/lms/lessons/:lessonId
-router.delete('/lessons/:lessonId', async (req: Request, res: Response) => {
+router.delete('/lessons/:lessonId', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     const lessonId = Array.isArray(req.params.lessonId) ? req.params.lessonId[0] : req.params.lessonId;
+    const lesson = await lmsDB.getLessonById(lessonId);
+    if (!lesson) {
+      res.status(404).json({ success: false, error: 'Lesson not found' });
+      return;
+    }
+    if (!(await verifyCourseOwnership(lesson.courseId, req.user, res))) return;
     await lmsDB.deleteLesson(lessonId);
     res.json({ success: true, message: 'Lesson deleted successfully' });
   } catch (err: any) {

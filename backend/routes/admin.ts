@@ -5,6 +5,7 @@ import bcrypt from 'bcryptjs';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { requireAdmin } from '../middleware/role';
 import { systemDB, examSecurityDB, lmsDB, authDB } from '../dbPostgres';
+import { orgOf, belongsToOrg, loadCourseInOrg, loadUserInOrg } from '../services/tenant';
 
 const router = Router();
 
@@ -1270,7 +1271,9 @@ router.get('/exam-security/sessions/exam/:examId', async (req: AuthRequest, res:
 router.get('/users', async (req: AuthRequest, res: Response) => {
   try {
     const users = await authDB.getAllUsers();
-    res.json({ success: true, data: users });
+    const actorOrg = req.user?.organizationId || 'default-org';
+    const filtered = users.filter((u: any) => !u.organizationId || u.organizationId === actorOrg);
+    res.json({ success: true, data: filtered });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1285,6 +1288,11 @@ router.get('/users/:userId', async (req: AuthRequest, res: Response) => {
       res.status(404).json({ success: false, error: 'User not found' });
       return;
     }
+    const actorOrg = req.user?.organizationId || 'default-org';
+    if (user.organizationId && user.organizationId !== actorOrg) {
+      res.status(403).json({ success: false, error: 'Cross-organization access denied' });
+      return;
+    }
     res.json({ success: true, data: user });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -1295,7 +1303,12 @@ router.get('/users/:userId', async (req: AuthRequest, res: Response) => {
 router.get('/users/:userId/enrollments', async (req: AuthRequest, res: Response) => {
   try {
     const userId = param(req.params.userId);
-    const enrollments = await lmsDB.getUserEnrollments(userId);
+    const { failure } = await loadUserInOrg(userId, orgOf(req));
+    if (failure) {
+      res.status(failure.status).json(failure.body);
+      return;
+    }
+    const enrollments = await lmsDB.getUserEnrollments(userId, orgOf(req));
     // Enrich with course info
     const enrichedEnrollments = await Promise.all(
       enrollments.map(async (enrollment: any) => {
@@ -1401,6 +1414,11 @@ router.put('/users/:id', async (req: AuthRequest, res: Response) => {
       res.status(404).json({ success: false, error: 'User not found' });
       return;
     }
+    const actorOrg = req.user?.organizationId || 'default-org';
+    if (existing.organizationId && existing.organizationId !== actorOrg) {
+      res.status(403).json({ success: false, error: 'Cross-organization access denied' });
+      return;
+    }
 
     await authDB.updateProfile(userId, {
       fullName: parsed.data.fullName,
@@ -1436,6 +1454,11 @@ router.delete('/users/:id', async (req: AuthRequest, res: Response) => {
       res.status(404).json({ success: false, error: 'User not found' });
       return;
     }
+    const actorOrg = req.user?.organizationId || 'default-org';
+    if (existing.organizationId && existing.organizationId !== actorOrg) {
+      res.status(403).json({ success: false, error: 'Cross-organization access denied' });
+      return;
+    }
 
     await authDB.deleteUser(userId);
 
@@ -1468,13 +1491,23 @@ router.get('/enrollments', async (req: AuthRequest, res: Response) => {
     let enrollments: any[] = [];
 
     if (userId) {
-      enrollments = await lmsDB.getUserEnrollments(param(userId as string));
+      const { user, failure } = await loadUserInOrg(param(userId as string), orgOf(req));
+      if (failure) {
+        res.status(failure.status).json(failure.body);
+        return;
+      }
+      enrollments = await lmsDB.getUserEnrollments(user.id, orgOf(req));
     } else if (courseId) {
-      enrollments = await lmsDB.getCourseEnrollments(param(courseId as string));
+      const { course, failure } = await loadCourseInOrg(param(courseId as string), orgOf(req));
+      if (failure) {
+        res.status(failure.status).json(failure.body);
+        return;
+      }
+      enrollments = await lmsDB.getCourseEnrollments(course.id, orgOf(req));
     } else {
       const limitNum = limit ? parseInt(limit as string, 10) : 100;
       const offsetNum = offset ? parseInt(offset as string, 10) : 0;
-      enrollments = await lmsDB.getEnrollments(limitNum, offsetNum);
+      enrollments = await lmsDB.getEnrollments(orgOf(req), limitNum, offsetNum);
     }
 
     // Enrich with user and course info (consistent shape for frontend)
@@ -1519,7 +1552,12 @@ router.get('/enrollments', async (req: AuthRequest, res: Response) => {
 router.get('/courses/:courseId/enrollments', async (req: AuthRequest, res: Response) => {
   try {
     const courseId = param(req.params.courseId);
-    const enrollments = await lmsDB.getCourseEnrollments(courseId);
+    const { course, failure } = await loadCourseInOrg(courseId, orgOf(req));
+    if (failure) {
+      res.status(failure.status).json(failure.body);
+      return;
+    }
+    const enrollments = await lmsDB.getCourseEnrollments(course.id, orgOf(req));
 
     // Enrich with user info
     const enrichedEnrollments = await Promise.all(
@@ -1556,13 +1594,20 @@ router.post('/enrollments', async (req: AuthRequest, res: Response) => {
       return;
     }
 
+    const target = await loadUserInOrg(parsed.data.userId, orgOf(req));
+    const failure = target.failure || (await loadCourseInOrg(parsed.data.courseId, orgOf(req))).failure;
+    if (failure) {
+      res.status(failure.status).json(failure.body);
+      return;
+    }
+
     const alreadyEnrolled = await lmsDB.isEnrolled(parsed.data.userId, parsed.data.courseId);
     if (alreadyEnrolled) {
       res.status(409).json({ success: false, error: 'User is already enrolled in this course', code: 'ENROLLMENT_EXISTS' });
       return;
     }
 
-    const enrollment = await lmsDB.createEnrollment(parsed.data.userId, parsed.data.courseId, 'ADMIN_MANUAL_ASSIGN', parsed.data.amountPaid || 0);
+    const enrollment = await lmsDB.createEnrollment(parsed.data.userId, parsed.data.courseId, 'ADMIN_MANUAL_ASSIGN', parsed.data.amountPaid || 0, orgOf(req));
 
     await systemDB.logAudit({
       actorId: req.user?.userId || 'admin',
@@ -1598,7 +1643,18 @@ router.delete('/enrollments', async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    await lmsDB.deleteEnrollment(parsed.data.userId, parsed.data.courseId);
+    const target = await loadUserInOrg(parsed.data.userId, orgOf(req));
+    const failure = target.failure || (await loadCourseInOrg(parsed.data.courseId, orgOf(req))).failure;
+    if (failure) {
+      res.status(failure.status).json(failure.body);
+      return;
+    }
+
+    const removed = await lmsDB.deleteEnrollment(parsed.data.userId, parsed.data.courseId, orgOf(req));
+    if (!removed) {
+      res.status(404).json({ success: false, error: 'Enrollment not found' });
+      return;
+    }
 
     await systemDB.logAudit({
       actorId: req.user?.userId || 'admin',
@@ -1624,8 +1680,8 @@ router.delete('/enrollments', async (req: AuthRequest, res: Response) => {
 // GET /api/admin/courses/stats - Get course statistics
 router.get('/courses/stats', async (req: AuthRequest, res: Response) => {
   try {
-    const courses = await lmsDB.getCourses(true);
-    const stats = await lmsDB.getSystemStats();
+    const courses = (await lmsDB.getCourses(true)).filter((c: any) => belongsToOrg(c, orgOf(req)));
+    const stats = await lmsDB.getSystemStats(orgOf(req));
 
     res.json({
       success: true,

@@ -12,7 +12,7 @@ router.get('/courses/:courseId', authenticate, requireFaculty, async (req: AuthR
     const courseId = Array.isArray(rawCourseId) ? rawCourseId[0] : rawCourseId;
 
     // Get all enrolled students for this course
-    const enrolledStudents = await lmsDB.getTestSeriesEnrolledStudents(courseId);
+    const enrolledStudents = await lmsDB.getTestSeriesEnrolledStudents(courseId, req.user!.organizationId || 'default-org');
     const quizzes = await lmsDB.getQuizzesByCourseId(courseId);
     const quizIds = quizzes.map(q => q.id);
     const assignments = await lmsDB.getAssignmentsByCourseId(courseId);

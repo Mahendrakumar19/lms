@@ -4,6 +4,7 @@ import { requireAdmin, requireStudent } from '../middleware/role';
 import { lmsDB, admissionDB, analyticsDB, systemDB } from '../dbPostgres';
 import { admissionRateLimiters } from '../middleware/rateLimiter';
 import { v4 as uuidv4 } from 'uuid';
+import { orgOf, belongsToOrg, crossOrg, loadCourseInOrg } from '../services/tenant';
 
 const router = Router();
 
@@ -177,12 +178,20 @@ router.post('/forms/:formId/submit', authenticate, admissionRateLimiters.submitF
       return;
     }
 
+    // The fee is billed against the exam, so it must belong to the caller's organization
+    const examCheck = await loadCourseInOrg(form.exam_id, orgOf(req));
+    if (examCheck.failure) {
+      res.status(examCheck.failure.status).json(examCheck.failure.body);
+      return;
+    }
+
     // Submit form
     await admissionDB.submitAdmissionForm(formId);
 
     // Create payment record for application fee
     const payment = await lmsDB.createPayment({
       userId: req.user!.userId,
+      organizationId: orgOf(req),
       courseId: form.exam_id,
       amount: form.application_fee || 1000,
       currency: 'INR',
@@ -216,12 +225,29 @@ router.post('/forms/:formId/payment-success', authenticate, async (req: AuthRequ
       return;
     }
 
+    // Only the payment recorded on this form may be settled, by its payer or staff of the same organization
+    const payment = form.payment_id ? await lmsDB.getPaymentById(form.payment_id) : null;
+    if (!payment) {
+      res.status(404).json({ success: false, error: 'Payment not found for this form' });
+      return;
+    }
+    if (!belongsToOrg(payment, orgOf(req))) {
+      const denied = crossOrg();
+      res.status(denied.status).json(denied.body);
+      return;
+    }
+    const isStaff = req.user!.role === 'admin' || req.user!.role === 'faculty';
+    if ((!isStaff && payment.user_id !== req.user!.userId) || payment.course_id !== form.exam_id || (paymentId && paymentId !== payment.id)) {
+      res.status(403).json({ success: false, error: 'Payment does not belong to this application', code: 'PAY_FORBIDDEN' });
+      return;
+    }
+
     // Update payment
-    await lmsDB.updatePayment(paymentId || form.payment_id, {
+    await lmsDB.updatePayment(payment.id, {
       status: 'PAID',
       razorpayPaymentId,
       razorpaySignature
-    });
+    }, orgOf(req));
 
     // Update form status
     await admissionDB.updateAdmissionForm(formId, { paymentStatus: 'PAID', status: 'CONFIRMED', confirmedAt: new Date().toISOString() });

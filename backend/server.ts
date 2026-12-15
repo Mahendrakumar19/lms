@@ -112,7 +112,11 @@ app.use(cookieParser());
 app.use(express.json({
   limit: '1mb', // Reduced from 10mb for security
   strict: true,
-  inflate: true
+  inflate: true,
+  // The webhook signature covers the exact bytes sent, so keep them for that route only
+  verify: (req: any, _res, buf) => {
+    if (req.originalUrl?.split('?')[0] === '/api/payments/webhook') req.rawBody = Buffer.from(buf);
+  }
 }));
 app.use(express.urlencoded({
   extended: false, // Faster parsing, false is safe for our use case

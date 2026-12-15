@@ -11,10 +11,12 @@ const router = Router();
 router.get('/modules', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const courses = await lmsDB.getCourses(true);
+    const actorOrg = req.user?.organizationId || 'default-org';
 
-    // Filter courses that have quizzes
+    // Filter courses that belong to the actor's organization and have quizzes
     const modulesWithQuizzes = [];
     for (const course of courses) {
+      if (course.organizationId && course.organizationId !== actorOrg) continue;
       const quizzes = await lmsDB.getQuizzesByCourseId(course.id);
       if (quizzes.length > 0) {
         modulesWithQuizzes.push({
@@ -365,7 +367,7 @@ router.get('/modules/:courseId/results', authenticate, requireAdmin, async (req:
 // GET /api/exams/student/modules - Student: Get enrolled modules with exam info
 router.get('/student/modules', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
   try {
-    const enrollments = await lmsDB.getUserEnrollments(req.user!.userId);
+    const enrollments = await lmsDB.getUserEnrollments(req.user!.userId, req.user!.organizationId || 'default-org');
 
     const modulesWithExams = await Promise.all(
       enrollments.map(async (enrollment: any) => {
@@ -432,7 +434,7 @@ router.post('/modules/:courseId/schedule', authenticate, requireAdmin, async (re
     });
 
     // Notify enrolled students
-    const enrolledStudents = await lmsDB.getTestSeriesEnrolledStudents(actualCourseId);
+    const enrolledStudents = await lmsDB.getTestSeriesEnrolledStudents(actualCourseId, req.user!.organizationId || 'default-org');
 
     res.json({
       success: true,

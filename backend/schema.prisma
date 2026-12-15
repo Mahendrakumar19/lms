@@ -7,6 +7,18 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model organizations {
+  id          String        @id @db.VarChar(64)
+  name        String        @db.VarChar(160)
+  slug        String        @unique @db.VarChar(120)
+  isActive    Boolean       @default(true) @map("is_active")
+  createdAt   DateTime      @default(now()) @map("created_at")
+  users       users[]
+  courses     courses[]
+  enrollments enrollments[]
+  payments    payments[]
+}
+
 model users {
   id                     String                   @id @default(uuid()) @db.VarChar(36)
   fullName               String                   @db.VarChar(100) @map("full_name")
@@ -23,11 +35,15 @@ model users {
   lastLoginAt            DateTime?                @map("last_login_at")
   createdAt              DateTime                 @default(now()) @map("created_at")
   updatedAt              DateTime                 @updatedAt @map("updated_at")
+  organizationId         String?                  @default("default-org") @db.VarChar(64) @map("organization_id")
+  organization           organizations?           @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   assignment_submissions assignment_submissions[]
   course_progress        course_progress[]
   enrollments            enrollments[]
   payments               payments[]
   sessions               sessions[]
+
+  @@index([organizationId])
 }
 
 model sessions {
@@ -67,11 +83,15 @@ model courses {
   isPublished     Boolean           @default(true) @map("is_published")
   createdAt       DateTime          @default(now()) @map("created_at")
   updatedAt       DateTime          @updatedAt @map("updated_at")
+  organizationId  String?           @default("default-org") @db.VarChar(64) @map("organization_id")
+  organization    organizations?    @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   enrollments     enrollments[]
   assignments     assignments[]
   quizzes         quizzes[]
   sections        sections[]
   payments        payments[]
+
+  @@index([organizationId])
 }
 
 model sections {
@@ -123,8 +143,12 @@ model enrollments {
   status         String      @default("ACTIVE") @db.VarChar(20)
   createdAt      DateTime    @default(now()) @map("created_at")
   updatedAt      DateTime    @updatedAt @map("updated_at")
+  organizationId String?     @default("default-org") @db.VarChar(64) @map("organization_id")
+  organization   organizations? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   courses        courses     @relation(fields: [courseId], references: [id], onDelete: Cascade)
   users          users       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
 }
 
 model course_progress {
@@ -235,8 +259,12 @@ model payments {
   errorDescription  String?     @map("error_description")
   createdAt         DateTime    @default(now()) @map("created_at")
   updatedAt         DateTime    @updatedAt @map("updated_at")
+  organizationId    String?     @default("default-org") @db.VarChar(64) @map("organization_id")
+  organization      organizations? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   courses           courses?    @relation(fields: [courseId], references: [id], onDelete: Cascade)
   users             users       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
 }
 
 model faculty {

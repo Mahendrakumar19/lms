@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import SiteHeader, { AudienceKey } from '@/components/layout/SiteHeader';
 import SiteFooter from '@/components/layout/SiteFooter';
+import { HeroMotion } from '@/components/ui/MotionPrimitives';
+import GradientASCII from '@/components/GradientASCII';
 import { lmsApi, adminApi } from '@/services/api';
 
 interface CourseItem {
@@ -247,26 +249,65 @@ function HomePageInner() {
 
   return (
     <div className="min-h-screen bg-white text-slate-900 flex flex-col">
-      <SiteHeader activeAudience={audience} onAudienceChange={setAudience} />
+      <SiteHeader activeAudience={audience} onAudienceChange={setAudience} dark />
 
       <main className="flex-1">
         {/* Hero Section */}
-        <section className="bg-gradient-to-br from-blue-50 via-white to-indigo-50 border-b border-slate-200/70">
-          <div className="max-w-7xl mx-auto px-6 py-14 lg:py-20 grid lg:grid-cols-12 gap-12 items-center">
+        <HeroMotion>
+        <section className="relative overflow-hidden bg-slate-950 border-b border-slate-800 h-[85vh] min-h-[540px]">
+          <div className="absolute inset-0">
+            <GradientASCII
+              colors={['#1e3fd8', '#f6f8ff', '#a5d8ff', '#38bdf8']}
+              shape="horizon"
+              characters=" =+xX0S8#@"
+              cellSize={18}
+              density={0.8}
+            />
+          </div>
+          <div className="relative z-10 h-full max-w-7xl mx-auto px-6 pb-12 flex flex-col justify-end">
+            <div className="max-w-2xl">
+              <h1 className="font-heading text-3xl sm:text-5xl font-extrabold text-white tracking-tight leading-[1.1] mb-3">
+                {audience === 'individuals' && cmsHome?.heroHeadline ? cmsHome.heroHeadline : content.headline}{' '}
+                <span className="text-transparent bg-clip-text bg-gradient-to-r from-sky-300 to-blue-400">
+                  {audience === 'individuals' && cmsHome?.heroHighlight ? cmsHome.heroHighlight : content.highlight}
+                </span>
+              </h1>
+              <p className="text-slate-300 text-sm sm:text-base leading-relaxed mb-6">
+                {audience === 'individuals' && cmsHome?.heroSubtext ? cmsHome.heroSubtext : content.subtext}
+              </p>
+              <div className="flex flex-wrap items-center gap-3">
+                <Link
+                  href={content.primaryHref}
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold shadow-lg shadow-blue-600/25 transition-all"
+                >
+                  {content.primaryCta}
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+                <Link
+                  href={content.secondaryHref}
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 backdrop-blur-md text-sm font-bold transition-all"
+                >
+                  {content.secondaryCta}
+                </Link>
+              </div>
+            </div>
+          </div>
+          {false && (
+          <div className="relative z-10 max-w-7xl mx-auto px-6 py-14 lg:py-20 grid lg:grid-cols-12 gap-12 items-center">
             <div className="lg:col-span-7">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-100/80 border border-blue-200 text-blue-700 text-xs font-semibold mb-5">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/20 border border-blue-400/30 text-blue-200 text-xs font-semibold mb-5">
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>{content.eyebrow}</span>
               </div>
 
-              <h1 className="font-heading text-4xl sm:text-5xl lg:text-[54px] font-extrabold text-slate-900 tracking-tight leading-[1.08] mb-5">
+              <h1 className="font-heading text-4xl sm:text-5xl lg:text-[54px] font-extrabold text-white tracking-tight leading-[1.08] mb-5">
                 {audience === 'individuals' && cmsHome?.heroHeadline ? cmsHome.heroHeadline : content.headline}{' '}
-                <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-indigo-600">
+                <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-indigo-400">
                   {audience === 'individuals' && cmsHome?.heroHighlight ? cmsHome.heroHighlight : content.highlight}
                 </span>
               </h1>
 
-              <p className="text-slate-600 text-base sm:text-lg leading-relaxed max-w-xl mb-7">
+              <p className="text-slate-300 text-base sm:text-lg leading-relaxed max-w-xl mb-7">
                 {audience === 'individuals' && cmsHome?.heroSubtext ? cmsHome.heroSubtext : content.subtext}
               </p>
 
@@ -343,7 +384,9 @@ function HomePageInner() {
               </div>
             </div>
           </div>
+          )}
         </section>
+        </HeroMotion>
 
         {/* Trust Strip */}
         <section className="bg-slate-50 border-b border-slate-200 py-8 px-6">

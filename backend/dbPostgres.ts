@@ -39,6 +39,20 @@ export async function initializeDatabase(): Promise<void> {
       await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS owner_id VARCHAR(64)');
       await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS university_id VARCHAR(64)');
       await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS instructor_id VARCHAR(64)');
+      await execute(`
+        CREATE TABLE IF NOT EXISTS organizations (
+          id VARCHAR(64) PRIMARY KEY,
+          name VARCHAR(160) NOT NULL,
+          slug VARCHAR(120) UNIQUE NOT NULL,
+          is_active BOOLEAN NOT NULL DEFAULT true,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      await execute(`INSERT INTO organizations (id, name, slug) VALUES ('default-org', 'Default Organization', 'default') ON CONFLICT (id) DO NOTHING`);
+      await execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS organization_id VARCHAR(64) DEFAULT \'default-org\'');
+      await execute('ALTER TABLE courses ADD COLUMN IF NOT EXISTS organization_id VARCHAR(64) DEFAULT \'default-org\'');
+      await execute('ALTER TABLE enrollments ADD COLUMN IF NOT EXISTS organization_id VARCHAR(64) DEFAULT \'default-org\'');
+      await execute('ALTER TABLE payments ADD COLUMN IF NOT EXISTS organization_id VARCHAR(64) DEFAULT \'default-org\'');
     } catch {}
 
     // Ensure online_exam_sessions exists

@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import { BookOpen, Clock, Search, ArrowRight, RotateCcw } from 'lucide-react';
 import SiteHeader from '@/components/layout/SiteHeader';
 import SiteFooter from '@/components/layout/SiteFooter';
+import ShapeWaves from '@/components/ShapeWaves';
 import { lmsApi } from '@/services/api';
 
 interface Course {
@@ -103,8 +104,18 @@ function CoursesCatalogInner() {
       <SiteHeader />
 
       {/* Banner */}
-      <section className="bg-gradient-to-r from-slate-900 to-blue-950 text-white py-12 px-6">
-        <div className="max-w-7xl mx-auto">
+      <section className="relative overflow-hidden bg-slate-900 text-white py-12 px-6">
+        <div className="absolute inset-0 opacity-45 pointer-events-none">
+          <ShapeWaves
+            text="</>"
+            backgroundColor="#0f172a"
+            color="#3b82f6"
+            hoverColor="#93c5fd"
+            glow={0.35}
+            onError={() => {}}
+          />
+        </div>
+        <div className="relative z-10 max-w-7xl mx-auto">
           <p className="text-xs font-bold uppercase tracking-widest text-blue-300 mb-2">Live Catalog</p>
           <h1 className="font-heading text-3xl sm:text-4xl font-extrabold text-white mb-2">
             Explore Courses &amp; Exam Programs

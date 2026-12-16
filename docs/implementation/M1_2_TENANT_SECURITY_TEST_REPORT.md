@@ -23,3 +23,22 @@
 
 ## Remaining Vulnerabilities
 - `GET /api/lms/courses`, `admin.ts`, `payments.ts`, `exams.ts`, and `socket/index.ts` room joins do not yet enforce `organization_id` filtering when multiple organizations exist.
+
+## Update 2026-12-16: roadmap completion
+
+MT-01 to MT-10 have now been run. The "Not Run" list above is kept as the record of the earlier pass.
+
+| Test ID | Covered by | Result |
+|---|---|---|
+| MT-01 | L-admin.lms.courses, L-lms.courses | **PASS** |
+| MT-02 | X-CRS-GET, X-ADM-CRS-GET | **PASS** |
+| MT-03 | X-CRS-PUT, X-CRS-DEL, X-ADM-CRS-PUT, X-ADM-CRS-DEL | **PASS** |
+| MT-04 | X-USR-GET, X-USR-PUT, X-USR-DEL, L-admin.users | **PASS** |
+| MT-05 | X-ENR-ADM, ENR-13 to ENR-17 | **PASS** |
+| MT-06 | X-PAY-GET, PAY-01 to PAY-03 | **PASS** |
+| MT-07 | X-SEC-*, X-LES-* | **PASS** |
+| MT-08 | N-13 to N-17, all LF-* | **PASS** |
+| MT-09 | N-18, N-19, AUTH-01 | **PASS** |
+| MT-10 | MT-10a to MT-10l | **PASS** |
+
+Method and full table: [FINAL_API_REGRESSION_REPORT.md](FINAL_API_REGRESSION_REPORT.md).

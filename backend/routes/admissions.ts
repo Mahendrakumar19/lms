@@ -1,12 +1,30 @@
+import { requireControl } from '../middleware/systemControls';
 import { Router, Request, Response } from 'express';
 import { authenticate, AuthRequest } from '../middleware/auth';
-import { requireAdmin, requireStudent } from '../middleware/role';
+import { requireRole, requireSuperAdmin, requireAdmin, requireStudent } from '../middleware/role';
 import { lmsDB, admissionDB, analyticsDB, systemDB } from '../dbPostgres';
 import { admissionRateLimiters } from '../middleware/rateLimiter';
 import { v4 as uuidv4 } from 'uuid';
-import { orgOf, belongsToOrg, crossOrg, loadCourseInOrg } from '../services/tenant';
+import { orgOf, belongsToOrg, crossOrg, loadCourseInOrg, inOrg, checkOwner, isStaff as isStaffUser } from '../services/tenant';
+import { verifyHmacSignature } from '../services/razorpayWebhook';
+import { razorpay } from '../services/razorpay';
+import { evaluatePending, evaluateSession, resultVisible, startById } from '../services/admissionExam';
+import { LiveExamError } from '../services/liveExam';
 
 const router = Router();
+
+const centerPreferencesInOrg = [1, 2, 3].map((n) => inOrg('center', `body.examCenterPreference${n}`, { optional: true }));
+
+// Applicants fill in their details; the state of the application and its payment is set by the server
+// (or by an admin through the review route). Students also cannot file a form under another email.
+function applicantFields(req: AuthRequest): any {
+  const {
+    id, userId, formNumber, status, applicationFee, paymentId, paymentStatus,
+    reviewedBy, reviewedAt, rejectionReason, submittedAt, confirmedAt, ...fields
+  } = req.body || {};
+  if (!isStaffUser(req) && fields.email !== undefined) fields.email = req.user!.email;
+  return fields;
+}
 
 // ============================================
 // PUBLIC ROUTES (no auth) - must be declared before parameterized routes
@@ -19,7 +37,7 @@ router.get('/public/exam/:examId', async (req: Request, res: Response) => {
     const examId = Array.isArray(rawExamId) ? rawExamId[0] : rawExamId;
 
     const exam = await lmsDB.getCourseById(examId);
-    if (!exam) {
+    if (!exam || !exam.isPublished || !belongsToOrg(exam, orgOf(req))) {
       res.status(404).json({ success: false, error: 'Exam not found' });
       return;
     }
@@ -45,10 +63,11 @@ router.get('/public/exam/:examId', async (req: Request, res: Response) => {
 });
 
 // POST /api/admissions/forms - Create/Update admission form (Draft)
-router.post('/forms', authenticate, admissionRateLimiters.createForm, async (req: AuthRequest, res: Response) => {
+router.post('/forms', authenticate, requireControl('admissions'), admissionRateLimiters.createForm, ...centerPreferencesInOrg, inOrg('course', 'body.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user!.userId;
-    const data = req.body;
+    const data = { ...applicantFields(req), examId: res.locals.owner.courseId };
+    if (!isStaffUser(req)) data.email = req.user!.email;
 
     // Check if user already has a form for this exam
     const existingForms = await admissionDB.getAdmissionForms({ examId: data.examId, email: req.user!.email });
@@ -76,7 +95,7 @@ router.post('/forms', authenticate, admissionRateLimiters.createForm, async (req
 // GET /api/admissions/forms/me - Get my admission forms
 router.get('/forms/me', authenticate, async (req: AuthRequest, res: Response) => {
   try {
-    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email });
+    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, organizationId: orgOf(req) });
     res.json({ success: true, data: forms });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -84,7 +103,7 @@ router.get('/forms/me', authenticate, async (req: AuthRequest, res: Response) =>
 });
 
 // GET /api/admissions/forms/:formId - Get single admission form
-router.get('/forms/:formId', authenticate, async (req: AuthRequest, res: Response) => {
+router.get('/forms/:formId', authenticate, inOrg('form', 'params.formId'), async (req: AuthRequest, res: Response) => {
   try {
     const { formId: rawFormId } = req.params;
     const formId = Array.isArray(rawFormId) ? rawFormId[0] : rawFormId;
@@ -108,7 +127,7 @@ router.get('/forms/:formId', authenticate, async (req: AuthRequest, res: Respons
 });
 
 // PUT /api/admissions/forms/:formId - Update admission form (only if DRAFT)
-router.put('/forms/:formId', authenticate, admissionRateLimiters.updateForm, async (req: AuthRequest, res: Response) => {
+router.put('/forms/:formId', authenticate, admissionRateLimiters.updateForm, ...centerPreferencesInOrg, inOrg('form', 'params.formId'), async (req: AuthRequest, res: Response) => {
   try {
     const { formId: rawFormId } = req.params;
     const formId = Array.isArray(rawFormId) ? rawFormId[0] : rawFormId;
@@ -130,7 +149,7 @@ router.put('/forms/:formId', authenticate, admissionRateLimiters.updateForm, asy
       return;
     }
 
-    await admissionDB.updateAdmissionForm(formId, req.body);
+    await admissionDB.updateAdmissionForm(formId, applicantFields(req));
     const updated = await admissionDB.getAdmissionFormById(formId);
     res.json({ success: true, data: updated, message: 'Form updated' });
   } catch (err: any) {
@@ -139,7 +158,7 @@ router.put('/forms/:formId', authenticate, admissionRateLimiters.updateForm, asy
 });
 
 // POST /api/admissions/forms/:formId/submit - Submit admission form
-router.post('/forms/:formId/submit', authenticate, admissionRateLimiters.submitForm, async (req: AuthRequest, res: Response) => {
+router.post('/forms/:formId/submit', authenticate, requireControl('admissions'), admissionRateLimiters.submitForm, inOrg('form', 'params.formId'), async (req: AuthRequest, res: Response) => {
   try {
     const { formId: rawFormId } = req.params;
     const formId = Array.isArray(rawFormId) ? rawFormId[0] : rawFormId;
@@ -213,11 +232,11 @@ router.post('/forms/:formId/submit', authenticate, admissionRateLimiters.submitF
 });
 
 // POST /api/admissions/forms/:formId/payment-success - Mark payment as successful
-router.post('/forms/:formId/payment-success', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/forms/:formId/payment-success', authenticate, inOrg('form', 'params.formId'), async (req: AuthRequest, res: Response) => {
   try {
     const { formId: rawFormId } = req.params;
     const formId = Array.isArray(rawFormId) ? rawFormId[0] : rawFormId;
-    const { paymentId, razorpayPaymentId, razorpaySignature } = req.body;
+    const { paymentId, razorpayPaymentId, razorpaySignature, offline } = req.body;
 
     const form = await admissionDB.getAdmissionFormById(formId);
     if (!form) {
@@ -225,7 +244,7 @@ router.post('/forms/:formId/payment-success', authenticate, async (req: AuthRequ
       return;
     }
 
-    // Only the payment recorded on this form may be settled, by its payer or staff of the same organization
+    // Only the recorded payer or an organization admin can confirm the fee.
     const payment = form.payment_id ? await lmsDB.getPaymentById(form.payment_id) : null;
     if (!payment) {
       res.status(404).json({ success: false, error: 'Payment not found for this form' });
@@ -236,21 +255,37 @@ router.post('/forms/:formId/payment-success', authenticate, async (req: AuthRequ
       res.status(denied.status).json(denied.body);
       return;
     }
-    const isStaff = req.user!.role === 'admin' || req.user!.role === 'faculty';
-    if ((!isStaff && payment.user_id !== req.user!.userId) || payment.course_id !== form.exam_id || (paymentId && paymentId !== payment.id)) {
+    const isAdmin = req.user!.role === 'admin';
+    if ((!isAdmin && payment.user_id !== req.user!.userId) || payment.course_id !== form.exam_id || (paymentId && paymentId !== payment.id)) {
       res.status(403).json({ success: false, error: 'Payment does not belong to this application', code: 'PAY_FORBIDDEN' });
       return;
     }
 
-    // Update payment
-    await lmsDB.updatePayment(payment.id, {
-      status: 'PAID',
-      razorpayPaymentId,
-      razorpaySignature
-    }, orgOf(req));
+    if (offline === true) {
+      if (!isAdmin) {
+        res.status(403).json({ success: false, error: 'Only an organization administrator can confirm an offline fee.' });
+        return;
+      }
+    } else {
+      if (typeof razorpayPaymentId !== 'string' || !verifyHmacSignature(
+        `${payment.razorpay_order_id}|${razorpayPaymentId}`, razorpaySignature, process.env.RAZORPAY_KEY_SECRET)) {
+        res.status(400).json({ success: false, error: 'Payment signature verification failed', code: 'PAY_INVALID_SIGNATURE' });
+        return;
+      }
+      const captured = await razorpay.payments.fetch(razorpayPaymentId);
+      if (captured.status !== 'captured' || captured.order_id !== payment.razorpay_order_id ||
+          Number(captured.amount) !== Number(payment.amount) || captured.currency !== payment.currency) {
+        res.status(409).json({ success: false, error: 'No matching captured payment was found.' });
+        return;
+      }
+    }
 
-    // Update form status
-    await admissionDB.updateAdmissionForm(formId, { paymentStatus: 'PAID', status: 'CONFIRMED', confirmedAt: new Date().toISOString() });
+    const confirmed = await admissionDB.confirmFormPayment(formId, payment.id, orgOf(req),
+      offline === true ? null : { id: razorpayPaymentId, signature: razorpaySignature });
+    if (!confirmed) {
+      res.status(409).json({ success: false, error: 'Application payment cannot be confirmed in its current state.' });
+      return;
+    }
 
     const updated = await admissionDB.getAdmissionFormById(formId);
     res.json({ success: true, data: updated, message: 'Payment confirmed. Application confirmed!' });
@@ -268,7 +303,7 @@ router.get('/admin/forms', authenticate, requireAdmin, async (req: AuthRequest, 
   try {
     const { examId, status, category, page = 1, limit = 50 } = req.query;
 
-    const filters: any = {};
+    const filters: any = { organizationId: orgOf(req) };
     if (examId) filters.examId = examId;
     if (status) filters.status = status;
     if (category) filters.category = category;
@@ -291,7 +326,7 @@ router.get('/admin/forms', authenticate, requireAdmin, async (req: AuthRequest, 
 });
 
 // PUT /api/admissions/admin/forms/:formId/review - Review application
-router.put('/admin/forms/:formId/review', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.put('/admin/forms/:formId/review', authenticate, requireAdmin, inOrg('form', 'params.formId'), async (req: AuthRequest, res: Response) => {
   try {
     const { formId: rawFormId } = req.params;
     const formId = Array.isArray(rawFormId) ? rawFormId[0] : rawFormId;
@@ -318,7 +353,7 @@ router.put('/admin/forms/:formId/review', authenticate, requireAdmin, async (req
 });
 
 // GET /api/admissions/admin/stats/:examId - Get admission statistics
-router.get('/admin/stats/:examId', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/admin/stats/:examId', authenticate, requireAdmin, inOrg('course', 'params.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId: rawExamId } = req.params;
     const examId = Array.isArray(rawExamId) ? rawExamId[0] : rawExamId;
@@ -337,7 +372,7 @@ router.get('/admin/stats/:examId', authenticate, requireAdmin, async (req: AuthR
 // GET /api/admissions/admin/centers/all - List ALL exam centers (across all exams)
 router.get('/admin/centers/all', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
-    const centers = await admissionDB.getExamCenters(null, false); // null examId = all centers
+    const centers = await admissionDB.getExamCenters(null, false, orgOf(req)); // null examId = all centers
     res.json({ success: true, data: centers });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -345,7 +380,7 @@ router.get('/admin/centers/all', authenticate, requireAdmin, async (req: AuthReq
 });
 
 // GET /api/admissions/admin/centers/:examId - List exam centers for specific exam
-router.get('/admin/centers/:examId', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/admin/centers/:examId', authenticate, requireAdmin, inOrg('course', 'params.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId: rawExamId } = req.params;
     const examId = Array.isArray(rawExamId) ? rawExamId[0] : rawExamId;
@@ -358,7 +393,7 @@ router.get('/admin/centers/:examId', authenticate, requireAdmin, async (req: Aut
 });
 
 // POST /api/admissions/admin/centers - Create exam center
-router.post('/admin/centers', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin/centers', authenticate, requireAdmin, inOrg('course', 'body.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const center = await admissionDB.createExamCenter(req.body);
     res.status(201).json({ success: true, data: center, message: 'Center created' });
@@ -368,7 +403,7 @@ router.post('/admin/centers', authenticate, requireAdmin, async (req: AuthReques
 });
 
 // PUT /api/admissions/admin/centers/:centerId - Update exam center
-router.put('/admin/centers/:centerId', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.put('/admin/centers/:centerId', authenticate, requireAdmin, inOrg('center', 'params.centerId'), async (req: AuthRequest, res: Response) => {
   try {
     const { centerId: rawCenterId } = req.params;
     const centerId = Array.isArray(rawCenterId) ? rawCenterId[0] : rawCenterId;
@@ -388,7 +423,7 @@ router.put('/admin/centers/:centerId', authenticate, requireAdmin, async (req: A
 // GET /api/admissions/admin/shifts/all - List ALL exam shifts (across all exams)
 router.get('/admin/shifts/all', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
-    const shifts = await admissionDB.getExamShifts(null); // null examId = all shifts
+    const shifts = await admissionDB.getExamShifts(undefined, undefined, orgOf(req)); // null examId = all shifts
     res.json({ success: true, data: shifts });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -396,7 +431,7 @@ router.get('/admin/shifts/all', authenticate, requireAdmin, async (req: AuthRequ
 });
 
 // GET /api/admissions/admin/shifts/:examId - List exam shifts for specific exam
-router.get('/admin/shifts/:examId', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/admin/shifts/:examId', authenticate, requireAdmin, inOrg('course', 'params.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId: rawExamId } = req.params;
     const examId = Array.isArray(rawExamId) ? rawExamId[0] : rawExamId;
@@ -409,7 +444,7 @@ router.get('/admin/shifts/:examId', authenticate, requireAdmin, async (req: Auth
 });
 
 // POST /api/admissions/admin/shifts - Create exam shift
-router.post('/admin/shifts', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin/shifts', authenticate, requireAdmin, inOrg('course', 'body.examId'), inOrg('center', 'body.examCenterId'), async (req: AuthRequest, res: Response) => {
   try {
     const shift = await admissionDB.createExamShift(req.body);
     res.status(201).json({ success: true, data: shift, message: 'Shift created' });
@@ -426,7 +461,7 @@ router.post('/admin/shifts', authenticate, requireAdmin, async (req: AuthRequest
 router.get('/admit-card/me', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     // Find confirmed admission form
-    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED' });
+    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED', organizationId: orgOf(req) });
     if (forms.length === 0) {
       res.status(404).json({ success: false, error: 'No confirmed application found' });
       return;
@@ -448,7 +483,7 @@ router.get('/admit-card/me', authenticate, async (req: AuthRequest, res: Respons
 });
 
 // POST /api/admissions/admit-card/download - Mark admit card as downloaded
-router.post('/admit-card/download', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/admit-card/download', authenticate, inOrg('admitCard', 'body.admitCardId'), async (req: AuthRequest, res: Response) => {
   try {
     const { admitCardId } = req.body;
 
@@ -477,7 +512,7 @@ router.post('/admit-card/download', authenticate, async (req: AuthRequest, res: 
 // ============================================
 
 // POST /api/admissions/admin/admit-cards/generate - Generate admit cards for confirmed applications
-router.post('/admin/admit-cards/generate', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin/admit-cards/generate', authenticate, requireAdmin, inOrg('course', 'body.examId'), inOrg('center', 'body.centerId'), inOrg('shift', 'body.shiftId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId, centerId, shiftId } = req.body;
 
@@ -503,6 +538,10 @@ router.post('/admin/admit-cards/generate', authenticate, requireAdmin, async (re
 
     if (!center || !shift || !exam) {
       res.status(400).json({ success: false, error: 'Invalid center, shift, or exam' });
+      return;
+    }
+    if (shift.exam_center_id !== center.id || shift.exam_id !== exam.id) {
+      res.status(400).json({ success: false, error: 'The shift does not belong to this exam and center' });
       return;
     }
 
@@ -559,7 +598,7 @@ router.get('/admin/admit-cards', authenticate, requireAdmin, async (req: AuthReq
   try {
     const { examCenterId, examShiftId, isDownloaded, page = 1, limit = 50 } = req.query;
 
-    const filters: any = {};
+    const filters: any = { organizationId: orgOf(req) };
     if (examCenterId) filters.examCenterId = examCenterId;
     if (examShiftId) filters.examShiftId = examShiftId;
     if (isDownloaded !== undefined) filters.isDownloaded = isDownloaded === 'true';
@@ -574,7 +613,7 @@ router.get('/admin/admit-cards', authenticate, requireAdmin, async (req: AuthReq
 });
 
 // GET /api/admissions/admin/admit-cards/center-stats - Center allocation statistics
-router.get('/admin/admit-cards/center-stats', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/admin/admit-cards/center-stats', authenticate, requireAdmin, inOrg('course', 'query.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId } = req.query;
     const stats = await admissionDB.getCenterAllocationStats(examId as string);
@@ -585,7 +624,7 @@ router.get('/admin/admit-cards/center-stats', authenticate, requireAdmin, async 
 });
 
 // POST /api/admissions/admin/centers/auto-allot - Automatic center allotment based on preferences
-router.post('/admin/centers/auto-allot', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin/centers/auto-allot', authenticate, requireAdmin, inOrg('course', 'body.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId } = req.body;
 
@@ -614,7 +653,7 @@ router.post('/admin/centers/auto-allot', authenticate, requireAdmin, async (req:
 });
 
 // GET /api/admissions/admin/centers/auto-allot/preview - Preview allotment without committing
-router.get('/admin/centers/auto-allot/preview', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/admin/centers/auto-allot/preview', authenticate, requireAdmin, inOrg('course', 'query.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId } = req.query;
 
@@ -648,9 +687,9 @@ router.get('/admin/centers/auto-allot/preview', authenticate, requireAdmin, asyn
 // ============================================
 
 // POST /api/admissions/attendance/checkin - Student check-in
-router.post('/attendance/checkin', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/attendance/checkin', authenticate, requireRole('admin', 'faculty', 'invigilator'), inOrg('admitCardNumber', 'body.admitCardNumber'), async (req: AuthRequest, res: Response) => {
   try {
-    const { admitCardNumber, checkInMethod, biometricData, livePhotoUrl, faceMatchScore, idProofType, idProofNumber, verifiedBy } = req.body;
+    const { admitCardNumber, checkInMethod, biometricData, livePhotoUrl, faceMatchScore, idProofType, idProofNumber } = req.body;
 
     const admitCard = await admissionDB.getAdmitCardByNumber(admitCardNumber);
     if (!admitCard) {
@@ -671,7 +710,7 @@ router.post('/attendance/checkin', authenticate, async (req: AuthRequest, res: R
       examShiftId: admitCard.exam_shift_id,
       checkInTime: new Date().toISOString(),
       checkInMethod: checkInMethod || 'qr_scan',
-      verifiedBy: verifiedBy || req.user!.userId,
+      verifiedBy: req.user!.userId,
       biometricVerified: !!biometricData,
       biometricData,
       livePhotoUrl,
@@ -690,7 +729,7 @@ router.post('/attendance/checkin', authenticate, async (req: AuthRequest, res: R
 });
 
 // GET /api/admissions/attendance/shift/:shiftId - Get attendance for shift
-router.get('/attendance/shift/:shiftId', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/attendance/shift/:shiftId', authenticate, requireAdmin, inOrg('shift', 'params.shiftId'), async (req: AuthRequest, res: Response) => {
   try {
     const { shiftId: rawShiftId } = req.params;
     const shiftId = Array.isArray(rawShiftId) ? rawShiftId[0] : rawShiftId;
@@ -710,7 +749,7 @@ router.get('/attendance/shift/:shiftId', authenticate, requireAdmin, async (req:
 router.get('/online/session/me', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     // Find confirmed admission form
-    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED' });
+    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED', organizationId: orgOf(req) });
     if (forms.length === 0) {
       res.status(404).json({ success: false, error: 'No confirmed application found' });
       return;
@@ -752,18 +791,13 @@ router.get('/online/session/me', authenticate, async (req: AuthRequest, res: Res
 });
 
 // POST /api/admissions/online/session/start - Start exam session
-router.post('/online/session/start', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/online/session/start', authenticate, inOrg('onlineSession', 'body.sessionId'), async (req: AuthRequest, res: Response) => {
   try {
     const { sessionId } = req.body;
 
     const session = await admissionDB.getOnlineExamSessionById(sessionId);
     if (!session) {
       res.status(404).json({ success: false, error: 'Session not found' });
-      return;
-    }
-
-    if (session.status !== 'NOT_STARTED' && session.status !== 'LOGGED_IN') {
-      res.status(400).json({ success: false, error: `Cannot start exam in ${session.status} status` });
       return;
     }
 
@@ -774,21 +808,18 @@ router.post('/online/session/start', authenticate, async (req: AuthRequest, res:
       return;
     }
 
-    await admissionDB.updateOnlineExamSession(sessionId, {
-      status: 'IN_PROGRESS',
-      loginTime: new Date().toISOString(),
-      examStartTime: new Date().toISOString()
-    });
+    // Same rules as the exam page: shift window, end time set by the server, resume if already started
+    await startById({ userId: req.user!.userId, email: req.user!.email, organizationId: orgOf(req) }, sessionId, { ip: req.ip, userAgent: req.get('User-Agent') });
 
     const updated = await admissionDB.getOnlineExamSessionById(sessionId);
     res.json({ success: true, data: updated, message: 'Exam started' });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err instanceof LiveExamError ? err.status : 500).json({ success: false, error: err.message });
   }
 });
 
 // POST /api/admissions/online/session/heartbeat - Session heartbeat with proctor data
-router.post('/online/session/heartbeat', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/online/session/heartbeat', authenticate, inOrg('onlineSession', 'body.sessionId'), async (req: AuthRequest, res: Response) => {
   try {
     const { sessionId, proctorData, answers, timeRemaining } = req.body;
 
@@ -802,6 +833,11 @@ router.post('/online/session/heartbeat', authenticate, async (req: AuthRequest, 
     const form = await admissionDB.getAdmissionFormById(session.form_id);
     if (form?.email !== req.user!.email) {
       res.status(403).json({ success: false, error: 'Not authorized' });
+      return;
+    }
+
+    if (session.status !== 'IN_PROGRESS' || (session.exam_start_time && new Date(session.scheduled_end_time) < new Date())) {
+      res.status(400).json({ success: false, error: 'This exam is not in progress.' });
       return;
     }
 
@@ -887,6 +923,8 @@ router.post('/online/session/heartbeat', authenticate, async (req: AuthRequest, 
       }
     }
 
+    if (updates.autoSubmitted) await evaluateSession(sessionId).catch(err => console.error('Exam evaluation failed:', err.message));
+
     const updated = await admissionDB.getOnlineExamSessionById(sessionId);
     res.json({ success: true, data: updated, autoSubmit: updates.autoSubmitted || false });
   } catch (err: any) {
@@ -895,7 +933,7 @@ router.post('/online/session/heartbeat', authenticate, async (req: AuthRequest, 
 });
 
 // POST /api/admissions/online/session/submit - Submit exam
-router.post('/online/session/submit', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/online/session/submit', authenticate, inOrg('onlineSession', 'body.sessionId'), async (req: AuthRequest, res: Response) => {
   try {
     const { sessionId, answers, timeSpentSeconds } = req.body;
 
@@ -912,13 +950,14 @@ router.post('/online/session/submit', authenticate, async (req: AuthRequest, res
       return;
     }
 
-    if (session.status === 'COMPLETED' || session.status === 'AUTO_SUBMITTED') {
-      res.status(400).json({ success: false, error: 'Exam already submitted' });
+    if (['COMPLETED', 'AUTO_SUBMITTED', 'TERMINATED', 'EXPIRED'].includes(session.status)) {
+      res.status(400).json({ success: false, error: session.status === 'TERMINATED' ? 'This exam was ended by the invigilator' : 'Exam already submitted' });
       return;
     }
 
-    // Save final answers
-    if (answers && answers.length > 0) {
+    // Save final answers, unless the exam time ended before they were sent
+    const late = session.exam_start_time && new Date(session.scheduled_end_time).getTime() + 15000 < Date.now();
+    if (answers && answers.length > 0 && !late) {
       await admissionDB.syncOnlineExamAnswers(sessionId, answers);
     }
 
@@ -929,9 +968,8 @@ router.post('/online/session/submit', authenticate, async (req: AuthRequest, res
       timeRemainingSeconds: 0
     });
 
-    // Evaluate exam (async in background)
-    // For now, trigger evaluation
-    setImmediate(() => evaluateOnlineExam(sessionId));
+    // The submission stands even if marking fails; publishing marks whatever is still unmarked
+    await evaluateSession(sessionId).catch(err => console.error('Exam evaluation failed:', err.message));
 
     const updated = await admissionDB.getOnlineExamSessionById(sessionId);
     res.json({ success: true, data: updated, message: 'Exam submitted. Results will be available shortly.' });
@@ -945,7 +983,7 @@ router.post('/online/session/submit', authenticate, async (req: AuthRequest, res
 // ============================================
 
 // GET /api/admissions/admin/online/sessions - List online exam sessions
-router.get('/admin/online/sessions', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/admin/online/sessions', authenticate, requireAdmin, inOrg('shift', 'query.examShiftId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examShiftId, status, page = 1, limit = 50 } = req.query;
 
@@ -963,7 +1001,7 @@ router.get('/admin/online/sessions', authenticate, requireAdmin, async (req: Aut
 });
 
 // POST /api/admissions/admin/online/sessions/:sessionId/terminate - Terminate session
-router.post('/admin/online/sessions/:sessionId/terminate', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin/online/sessions/:sessionId/terminate', authenticate, requireAdmin, inOrg('onlineSession', 'params.sessionId'), async (req: AuthRequest, res: Response) => {
   try {
     const { sessionId: rawSessionId } = req.params;
     const sessionId = Array.isArray(rawSessionId) ? rawSessionId[0] : rawSessionId;
@@ -989,7 +1027,7 @@ router.post('/admin/online/sessions/:sessionId/terminate', authenticate, require
 // GET /api/admissions/results/me - Get my exam result
 router.get('/results/me', authenticate, async (req: AuthRequest, res: Response) => {
   try {
-    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED' });
+    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED', organizationId: orgOf(req) });
     if (forms.length === 0) {
       res.status(404).json({ success: false, error: 'No confirmed application found' });
       return;
@@ -1004,7 +1042,7 @@ router.get('/results/me', authenticate, async (req: AuthRequest, res: Response) 
     }
 
     // Only show if published
-    if (result.result_status !== 'FINAL' && result.result_status !== 'PROVISIONAL') {
+    if (!await resultVisible(result)) {
       res.status(404).json({ success: false, error: 'Result not published yet' });
       return;
     }
@@ -1024,7 +1062,7 @@ router.get('/admin/results', authenticate, requireAdmin, async (req: AuthRequest
   try {
     const { examId, isQualified, resultStatus, page = 1, limit = 50 } = req.query;
 
-    const filters: any = {};
+    const filters: any = { organizationId: orgOf(req) };
     if (examId) filters.examId = examId;
     if (isQualified !== undefined) filters.isQualified = isQualified === 'true';
     if (resultStatus) filters.resultStatus = resultStatus;
@@ -1039,31 +1077,32 @@ router.get('/admin/results', authenticate, requireAdmin, async (req: AuthRequest
 });
 
 // POST /api/admissions/admin/results/evaluate/:sessionId - Evaluate online exam
-router.post('/admin/results/evaluate/:sessionId', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin/results/evaluate/:sessionId', authenticate, requireAdmin, inOrg('onlineSession', 'params.sessionId'), async (req: AuthRequest, res: Response) => {
   try {
     const { sessionId: rawSessionId } = req.params;
     const sessionId = Array.isArray(rawSessionId) ? rawSessionId[0] : rawSessionId;
 
-    await evaluateOnlineExam(sessionId);
+    await evaluateSession(sessionId, req.user!.userId);
     res.json({ success: true, message: 'Evaluation triggered' });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err instanceof LiveExamError ? err.status : 500).json({ success: false, error: err.message });
   }
 });
 
 // POST /api/admissions/admin/results/publish - Publish results
-router.post('/admin/results/publish', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin/results/publish', authenticate, requireAdmin, inOrg('course', 'body.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId, resultStatus = 'PROVISIONAL' } = req.body;
 
-    // Get all results for exam
+    // Mark anyone who finished or ran out of time without a result, then get all results for exam
+    const notEvaluated = await evaluatePending(examId, req.user!.userId);
     const results = await admissionDB.getExamResults({ examId });
 
     for (const result of results) {
       await admissionDB.updateExamResult(result.id, { resultStatus, publishedAt: new Date().toISOString() });
     }
 
-    res.json({ success: true, message: `Published ${results.length} results` });
+    res.json({ success: true, message: `Published ${results.length} results`, data: { published: results.length, notEvaluated } });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1074,7 +1113,7 @@ router.post('/admin/results/publish', authenticate, requireAdmin, async (req: Au
 // ============================================
 
 // GET /api/admissions/counseling/rounds/:examId - Get counseling rounds
-router.get('/counseling/rounds/:examId', authenticate, async (req: AuthRequest, res: Response) => {
+router.get('/counseling/rounds/:examId', authenticate, inOrg('course', 'params.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId: rawExamId } = req.params;
     const examId = Array.isArray(rawExamId) ? rawExamId[0] : rawExamId;
@@ -1091,7 +1130,7 @@ router.get('/counseling/choices', authenticate, async (req: AuthRequest, res: Re
   try {
     const { counselingRoundId } = req.query;
 
-    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED' });
+    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED', organizationId: orgOf(req) });
     if (forms.length === 0) {
       res.json({ success: true, data: [] });
       return;
@@ -1113,17 +1152,21 @@ router.get('/counseling/choices', authenticate, async (req: AuthRequest, res: Re
 });
 
 // POST /api/admissions/counseling/choices - Save choices
-router.post('/counseling/choices', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/counseling/choices', authenticate, inOrg('round', 'body.counselingRoundId'), async (req: AuthRequest, res: Response) => {
   try {
     const { counselingRoundId, choices } = req.body;
 
-    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED' });
+    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED', organizationId: orgOf(req) });
     if (forms.length === 0) {
       res.status(404).json({ success: false, error: 'No confirmed application found' });
       return;
     }
 
-    const form = forms[0];
+    const form = forms.find((f: any) => f.exam_id === res.locals.owner.courseId);
+    if (!form) {
+      res.status(404).json({ success: false, error: 'No confirmed application found for this round' });
+      return;
+    }
 
     // Delete existing choices for this round
     const existing = await admissionDB.getStudentChoices(form.id, counselingRoundId);
@@ -1133,9 +1176,12 @@ router.post('/counseling/choices', authenticate, async (req: AuthRequest, res: R
     const created = [];
     for (const choice of choices) {
       const createdChoice = await admissionDB.createStudentChoice({
+        choiceNumber: choice.choiceNumber,
+        programId: choice.programId,
+        instituteId: choice.instituteId,
+        seatCategory: choice.seatCategory,
         formId: form.id,
-        counselingRoundId,
-        ...choice
+        counselingRoundId
       });
       created.push(createdChoice);
     }
@@ -1147,11 +1193,11 @@ router.post('/counseling/choices', authenticate, async (req: AuthRequest, res: R
 });
 
 // POST /api/admissions/counseling/choices/lock - Lock choices
-router.post('/counseling/choices/lock', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/counseling/choices/lock', authenticate, inOrg('round', 'body.counselingRoundId'), async (req: AuthRequest, res: Response) => {
   try {
     const { counselingRoundId } = req.body;
 
-    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED' });
+    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED', organizationId: orgOf(req) });
     if (forms.length === 0) {
       res.status(404).json({ success: false, error: 'No confirmed application found' });
       return;
@@ -1171,7 +1217,7 @@ router.get('/counseling/allotment', authenticate, async (req: AuthRequest, res: 
   try {
     const { counselingRoundId } = req.query;
 
-    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED' });
+    const forms = await admissionDB.getAdmissionForms({ email: req.user!.email, status: 'CONFIRMED', organizationId: orgOf(req) });
     if (forms.length === 0) {
       res.json({ success: true, data: null });
       return;
@@ -1193,9 +1239,15 @@ router.get('/counseling/allotment', authenticate, async (req: AuthRequest, res: 
 });
 
 // POST /api/admissions/counseling/allotment/accept - Accept seat allotment
-router.post('/counseling/allotment/accept', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/counseling/allotment/accept', authenticate, inOrg('form', 'body.formId'), async (req: AuthRequest, res: Response) => {
   try {
-    const { allotmentId, floatOption = true, freezeOption = false, slideOption = false } = req.body;
+    const { floatOption = true, freezeOption = false, slideOption = false } = req.body;
+
+    const form = await admissionDB.getAdmissionFormById(req.body.formId);
+    if (req.user!.role !== 'admin' && form?.email !== req.user!.email) {
+      res.status(403).json({ success: false, error: 'Not authorized' });
+      return;
+    }
 
     const allotment = await admissionDB.getSeatAllotmentByFormAndRound(req.body.formId, req.body.counselingRoundId);
     if (!allotment) {
@@ -1222,7 +1274,7 @@ router.post('/counseling/allotment/accept', authenticate, async (req: AuthReques
 // ============================================
 
 // POST /api/admissions/admin/counseling/rounds - Create counseling round
-router.post('/admin/counseling/rounds', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin/counseling/rounds', authenticate, requireAdmin, inOrg('course', 'body.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const round = await admissionDB.createCounselingRound(req.body);
     res.status(201).json({ success: true, data: round, message: 'Counseling round created' });
@@ -1232,7 +1284,7 @@ router.post('/admin/counseling/rounds', authenticate, requireAdmin, async (req: 
 });
 
 // GET /api/admissions/admin/counseling/rounds/:examId - List counseling rounds
-router.get('/admin/counseling/rounds/:examId', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/admin/counseling/rounds/:examId', authenticate, requireAdmin, inOrg('course', 'params.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId: rawExamId } = req.params;
     const examId = Array.isArray(rawExamId) ? rawExamId[0] : rawExamId;
@@ -1245,7 +1297,7 @@ router.get('/admin/counseling/rounds/:examId', authenticate, requireAdmin, async
 });
 
 // POST /api/admissions/admin/institutes - Create institute
-router.post('/admin/institutes', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin/institutes', authenticate, requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const institute = await admissionDB.createInstitute(req.body);
     res.status(201).json({ success: true, data: institute, message: 'Institute created' });
@@ -1266,7 +1318,7 @@ router.get('/admin/institutes', authenticate, requireAdmin, async (req: AuthRequ
 });
 
 // POST /api/admissions/admin/programs - Create program
-router.post('/admin/programs', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin/programs', authenticate, requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const program = await admissionDB.createProgram(req.body);
     res.status(201).json({ success: true, data: program, message: 'Program created' });
@@ -1287,7 +1339,7 @@ router.get('/admin/programs', authenticate, requireAdmin, async (req: AuthReques
 });
 
 // POST /api/admissions/admin/seat-matrix - Create seat matrix
-router.post('/admin/seat-matrix', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin/seat-matrix', authenticate, requireAdmin, inOrg('round', 'body.counselingRoundId'), async (req: AuthRequest, res: Response) => {
   try {
     const matrix = await admissionDB.createSeatMatrix(req.body);
     res.status(201).json({ success: true, data: matrix, message: 'Seat matrix created' });
@@ -1297,7 +1349,7 @@ router.post('/admin/seat-matrix', authenticate, requireAdmin, async (req: AuthRe
 });
 
 // GET /api/admissions/admin/seat-matrix/:roundId - Get seat matrix for round
-router.get('/admin/seat-matrix/:roundId', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/admin/seat-matrix/:roundId', authenticate, requireAdmin, inOrg('round', 'params.roundId'), async (req: AuthRequest, res: Response) => {
   try {
     const { roundId: rawRoundId } = req.params;
     const roundId = Array.isArray(rawRoundId) ? rawRoundId[0] : rawRoundId;
@@ -1313,7 +1365,7 @@ router.get('/admin/seat-matrix/:roundId', authenticate, requireAdmin, async (req
 router.get('/admin/seat-allotments', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const { counselingRoundId, status, instituteId } = req.query;
-    const allotments = await admissionDB.getSeatAllotments({ counselingRoundId: counselingRoundId as string, status: status as string, instituteId: instituteId as string });
+    const allotments = await admissionDB.getSeatAllotments({ organizationId: orgOf(req), counselingRoundId: counselingRoundId as string, status: status as string, instituteId: instituteId as string });
     res.json({ success: true, data: allotments });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -1321,7 +1373,7 @@ router.get('/admin/seat-allotments', authenticate, requireAdmin, async (req: Aut
 });
 
 // POST /api/admissions/admin/seat-allotments/run - Run seat allotment algorithm
-router.post('/admin/seat-allotments/run', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin/seat-allotments/run', authenticate, requireAdmin, inOrg('round', 'body.counselingRoundId'), async (req: AuthRequest, res: Response) => {
   try {
     const { counselingRoundId } = req.body;
 
@@ -1335,7 +1387,7 @@ router.post('/admin/seat-allotments/run', authenticate, requireAdmin, async (req
 });
 
 // GET /api/admissions/admin/counseling/seat-stats/:roundId - Get counseling seat statistics
-router.get('/admin/counseling/seat-stats/:roundId', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/admin/counseling/seat-stats/:roundId', authenticate, requireAdmin, inOrg('round', 'params.roundId'), async (req: AuthRequest, res: Response) => {
   try {
     const { roundId: rawRoundId } = req.params;
     const roundId = Array.isArray(rawRoundId) ? rawRoundId[0] : rawRoundId;
@@ -1352,7 +1404,7 @@ router.get('/admin/counseling/seat-stats/:roundId', authenticate, requireAdmin, 
 // ============================================
 
 // GET /api/admissions/admin/documents/:formId - Get document verification status
-router.get('/admin/documents/:formId', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/admin/documents/:formId', authenticate, requireAdmin, inOrg('form', 'params.formId'), async (req: AuthRequest, res: Response) => {
   try {
     const { formId: rawFormId } = req.params;
     const formId = Array.isArray(rawFormId) ? rawFormId[0] : rawFormId;
@@ -1366,7 +1418,7 @@ router.get('/admin/documents/:formId', authenticate, requireAdmin, async (req: A
 });
 
 // PUT /api/admissions/admin/documents/:docId - Update document verification
-router.put('/admin/documents/:docId', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.put('/admin/documents/:docId', authenticate, requireAdmin, inOrg('document', 'params.docId'), async (req: AuthRequest, res: Response) => {
   try {
     const { docId: rawDocId } = req.params;
     const docId = Array.isArray(rawDocId) ? rawDocId[0] : rawDocId;
@@ -1397,6 +1449,14 @@ router.post('/admin/bulk-import/forms', authenticate, requireAdmin, async (req: 
       return;
     }
 
+    for (const examId of new Set<any>(forms.map((f: any) => f?.examId))) {
+      const { failure } = await checkOwner('course', examId, orgOf(req));
+      if (failure) {
+        res.status(failure.status).json(failure.body);
+        return;
+      }
+    }
+
     const created = await admissionDB.bulkCreateAdmissionForms(forms);
     res.json({ success: true, data: { imported: created.length }, message: `Imported ${created.length} forms` });
   } catch (err: any) {
@@ -1422,108 +1482,6 @@ router.post('/admin/analytics/refresh', authenticate, requireAdmin, async (req: 
 // HELPER FUNCTIONS
 // ============================================
 
-async function evaluateOnlineExam(sessionId: string): Promise<void> {
-  try {
-    const session = await admissionDB.getOnlineExamSessionById(sessionId);
-    if (!session) return;
-
-    const answers = await admissionDB.getOnlineExamAnswers(sessionId);
-    if (answers.length === 0) return;
-
-    // Get quiz questions for the exam
-    // For now, use the course's quiz questions
-    const form = await admissionDB.getAdmissionFormById(session.form_id);
-    if (!form) return;
-
-    const quizzes = await lmsDB.getQuizzesByCourseId(form.exam_id);
-    if (quizzes.length === 0) return;
-
-    // Evaluate against first quiz (in production, match by exam)
-    const quiz = quizzes[0];
-    const questions = await lmsDB.getQuestionsByQuizId(quiz.id);
-
-    let score = 0;
-    let totalMarks = 0;
-    let physicsScore = 0, chemistryScore = 0, mathematicsScore = 0;
-    let attemptedQuestions = 0, correctAnswers = 0, incorrectAnswers = 0;
-
-    const questionMap = new Map(questions.map((q: any) => [q.id, q as any]));
-
-    for (const ans of answers) {
-      const question = questionMap.get(ans.question_id) as any;
-      if (!question) continue;
-
-      totalMarks += Number(question.marks) || 1;
-      attemptedQuestions++;
-
-      const isCorrect = ans.selected_option && String(ans.selected_option) === String(question.correct_answer);
-
-      if (isCorrect) {
-        score += Number(question.marks) || 1;
-        correctAnswers++;
-
-        // Subject-wise scoring
-        if (question.tags) {
-          const tags = typeof question.tags === 'string' ? JSON.parse(question.tags) : question.tags;
-          if (tags?.includes('physics')) physicsScore += Number(question.marks) || 1;
-          else if (tags?.includes('chemistry')) chemistryScore += Number(question.marks) || 1;
-          else if (tags?.includes('mathematics')) mathematicsScore += Number(question.marks) || 1;
-        }
-      } else {
-        incorrectAnswers++;
-      }
-    }
-
-    const unansweredQuestions = questions.length - attemptedQuestions;
-    const percentage = totalMarks > 0 ? Math.round((score / totalMarks) * 100) : 0;
-
-    // Check if already has result
-    let result = await admissionDB.getExamResultByFormId(session.form_id);
-
-    if (result) {
-      await admissionDB.updateExamResult(result.id, {
-        totalQuestions: questions.length,
-        attemptedQuestions,
-        correctAnswers,
-        incorrectAnswers,
-        unansweredQuestions,
-        markedForReview: answers.filter(a => a.is_marked_for_review).length,
-        physicsScore,
-        chemistryScore,
-        mathematicsScore,
-        totalScore: score,
-        maxPossibleScore: totalMarks,
-        percentage,
-        evaluatedAt: new Date().toISOString(),
-        evaluatedBy: 'system',
-        resultStatus: 'PROVISIONAL'
-      });
-    } else {
-      await admissionDB.createExamResult({
-        formId: session.form_id,
-        sessionId: session.id,
-        totalQuestions: questions.length,
-        attemptedQuestions,
-        correctAnswers,
-        incorrectAnswers,
-        unansweredQuestions,
-        markedForReview: answers.filter(a => a.is_marked_for_review).length,
-        physicsScore,
-        chemistryScore,
-        mathematicsScore,
-        totalScore: score,
-        maxPossibleScore: totalMarks,
-        percentage,
-        evaluatedAt: new Date().toISOString(),
-        evaluatedBy: 'system',
-        resultStatus: 'PROVISIONAL'
-      });
-    }
-  } catch (err) {
-    console.error('Evaluation error:', err);
-  }
-}
-
 async function runSeatAllotment(counselingRoundId: string): Promise<void> {
   try {
     // This is a simplified version - in production, implement proper seat allotment algorithm
@@ -1538,7 +1496,10 @@ async function runSeatAllotment(counselingRoundId: string): Promise<void> {
     const seatMatrix = await admissionDB.getSeatMatrix(counselingRoundId);
 
     // Get all students with results ordered by rank
-    const results = await admissionDB.getExamResults({});
+    // Only candidates of this round's own exam: unfiltered, every organization's results would compete here.
+    const round = await admissionDB.getCounselingRoundById(counselingRoundId);
+    if (!round) return;
+    const results = await admissionDB.getExamResults({ examId: round.exam_id });
     const qualifiedResults = results.filter((r: any) => r.is_qualified).sort((a, b) => (a.all_india_rank || 999999) - (b.all_india_rank || 999999));
 
     // For each student in rank order

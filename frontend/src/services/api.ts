@@ -1,8 +1,14 @@
 const API_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api';
+export function liveExamSocketUrl() {
+  const base = process.env.NEXT_PUBLIC_WS_URL || API_URL;
+  const url = new URL(base, window.location.origin);
+  return `${url.origin}/live-exam`;
+}
+
+export type Certificate = { id: string; issuedAt: string; learnerName: string; courseTitle: string; organizationName: string };
 
 export async function fetchWithAuth(endpoint: string, options: RequestInit = {}) {
   const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
-  console.log('[api] fetchWithAuth called:', endpoint, { hasToken: !!token });
   const headers = new Headers(options.headers || {});
 
   if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
@@ -19,9 +25,8 @@ export async function fetchWithAuth(endpoint: string, options: RequestInit = {})
   });
 
   const data = await response.json().catch(() => ({}));
-  console.log('[api] fetchWithAuth response:', endpoint, { status: response.ok, data });
   if (!response.ok) {
-    throw new Error(data.error || 'Network request failed');
+    throw Object.assign(new Error(data.error || data.message || 'Network request failed'), { status: response.status });
   }
   return data;
 }
@@ -56,6 +61,13 @@ export const lmsApi = {
     }),
   getStudentExamModules: () => fetchWithAuth('/exams/student/modules'),
   getExamSchedule: (courseId: string) => fetchWithAuth(`/exams/modules/${courseId}/schedule`),
+  getExamSessions: (courseId: string, signal?: AbortSignal) => fetchWithAuth(`/exams/modules/${encodeURIComponent(courseId)}/sessions`, { signal }),
+  getLiveExamSession: (courseId: string, sessionId: string, signal?: AbortSignal) => fetchWithAuth(`/exams/modules/${encodeURIComponent(courseId)}/sessions/${encodeURIComponent(sessionId)}`, { signal }),
+  enterLiveExam: (courseId: string, sessionId: string, quizId: string) => fetchWithAuth(`/exams/modules/${encodeURIComponent(courseId)}/sessions/${encodeURIComponent(sessionId)}/conduct`, { method: 'POST', body: JSON.stringify({ quizId }) }),
+  getLiveAttempt: (id: string, signal?: AbortSignal) => fetchWithAuth(`/exams/live/${encodeURIComponent(id)}`, { signal, cache: 'no-store' }),
+  saveLiveAttempt: (id: string, draft: { revision: number; answers: Record<string, string[]> }) => fetchWithAuth(`/exams/live/${encodeURIComponent(id)}/answers`, { method: 'PUT', body: JSON.stringify(draft) }),
+  submitLiveAttempt: (id: string, draft: { revision: number; answers: Record<string, string[]> }, events: { id: string; kind: string }[] = []) => fetchWithAuth(`/exams/live/${encodeURIComponent(id)}/submit`, { method: 'POST', body: JSON.stringify({ draft, events }) }),
+  syncLiveProctor: (id: string, events: { id: string; kind: string }[]) => fetchWithAuth(`/exams/live/${encodeURIComponent(id)}/presence`, { method: 'POST', body: JSON.stringify({ events }) }),
   scheduleExam: (courseId: string, data: any) =>
     fetchWithAuth(`/exams/modules/${courseId}/schedule`, {
       method: 'POST',
@@ -99,22 +111,24 @@ export const lmsApi = {
 
   // Admit Card
   getMyAdmitCard: () => fetchWithAuth('/admissions/admit-card/me'),
+  getMyOnlineExam: () => fetchWithAuth('/admissions/online/session/me'),
   markAdmitCardDownloaded: (admitCardId: string) => fetchWithAuth(`/admissions/admit-card/download`, { method: 'POST', body: JSON.stringify({ admitCardId }) }),
 
   // Pre-Exam Check
-  validateExamToken: (token: string) => fetchWithAuth(`/student/exam/validate-token/${token}`),
-  validateDeviceFingerprint: (token: string, fingerprint: string) => fetchWithAuth(`/student/exam/validate-device`, { method: 'POST', body: JSON.stringify({ token, fingerprint }) }),
-  checkVPNProxy: () => fetchWithAuth('/student/exam/check-vpn-proxy'),
+  validateExamToken: (token: string) => fetchWithAuth(`/lms/student/exam/validate-token/${encodeURIComponent(token)}`),
+  validateDeviceFingerprint: (token: string, fingerprint: string) => fetchWithAuth('/lms/student/exam/validate-device', { method: 'POST', body: JSON.stringify({ token, fingerprint }) }),
+  checkServer: () => fetchWithAuth('/health', { cache: 'no-store' }),
+  checkVPNProxy: () => fetchWithAuth('/lms/student/exam/check-vpn-proxy'),
 
   // Live Exam
-  startExamSession: (token: string) => fetchWithAuth(`/student/exam/start/${token}`),
-  saveExamAnswers: (attemptId: string, data: any) => fetchWithAuth(`/student/exam/${attemptId}/save`, { method: 'POST', body: JSON.stringify(data) }),
-  submitExam: (attemptId: string, data: any) => fetchWithAuth(`/student/exam/${attemptId}/submit`, { method: 'POST', body: JSON.stringify(data) }),
-  submitProctoringEvents: (attemptId: string, events: any[]) => fetchWithAuth(`/student/exam/${attemptId}/proctoring-events`, { method: 'POST', body: JSON.stringify({ events }) }),
+  startExamSession: (token: string) => fetchWithAuth(`/lms/student/exam/start/${encodeURIComponent(token)}`),
+  saveExamAnswers: (attemptId: string, data: any) => fetchWithAuth(`/lms/student/exam/${attemptId}/save`, { method: 'POST', body: JSON.stringify(data) }),
+  submitExam: (attemptId: string, data: any) => fetchWithAuth(`/lms/student/exam/${attemptId}/submit`, { method: 'POST', body: JSON.stringify(data) }),
+  submitProctoringEvents: (attemptId: string, events: any[]) => fetchWithAuth(`/lms/student/exam/${attemptId}/proctoring-events`, { method: 'POST', body: JSON.stringify({ events }) }),
 
   // Exam Results
-  getExamResults: () => fetchWithAuth('/student/exam/results'),
-  getExamResultDetail: (attemptId: string) => fetchWithAuth(`/student/exam/results/${attemptId}`),
+  getExamResults: () => fetchWithAuth('/lms/student/exam/results'),
+  getExamResultDetail: (attemptId: string) => fetchWithAuth(`/lms/student/exam/result/${encodeURIComponent(attemptId)}`),
 
   // Live Classes
   getUpcomingClasses: () => fetchWithAuth('/lms/live-classes/upcoming'),
@@ -124,7 +138,22 @@ export const lmsApi = {
   unregisterFromLiveClass: (id: string) => fetchWithAuth(`/lms/live-classes/${id}/unregister`, { method: 'POST' }),
   joinLiveClass: (id: string) => fetchWithAuth(`/lms/live-classes/${id}/join`, { method: 'POST' }),
 
+  // Scheduling live classes (admins and teachers)
+  getManagedLiveClasses: () => fetchWithAuth('/lms/live-classes?includeUnpublished=true', { cache: 'no-store' }),
+  createLiveClass: (data: unknown) => fetchWithAuth('/lms/live-classes', { method: 'POST', body: JSON.stringify(data) }),
+  updateLiveClass: (id: string, data: unknown) => fetchWithAuth(`/lms/live-classes/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteLiveClass: (id: string) => fetchWithAuth(`/lms/live-classes/${id}`, { method: 'DELETE' }),
+  getLiveClassStudents: (id: string) => fetchWithAuth(`/lms/live-classes/${id}/attendees?limit=500`),
+
   // Enrollments & Progress
+  getMyCertificates: async (): Promise<{ data: Certificate[] }> => fetchWithAuth('/lms/certificates/me'),
+  verifyCertificate: async (id: string): Promise<Certificate | null> => {
+    const response = await fetch(`${API_URL}/lms/certificates/verify/${encodeURIComponent(id)}`, { cache: 'no-store' });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error('Certificate verification is temporarily unavailable.');
+    return (await response.json()).data;
+  },
+  enrollInFreeCourse: (courseId: string) => fetchWithAuth('/lms/enrollments', { method: 'POST', body: JSON.stringify({ courseId }) }),
   getMyEnrollments: () => fetchWithAuth('/lms/enrollments/me'),
   getMyProgress: (courseId: string) => fetchWithAuth(`/lms/progress/${courseId}`),
   saveProgress: (courseId: string, data: any) => fetchWithAuth('/lms/progress', { method: 'POST', body: JSON.stringify(data) }),
@@ -157,6 +186,9 @@ export const adminApi = {
 
   // Feature Toggles
   toggleFeature: (feature: string, enabled: boolean) => fetchWithAuth('/admin/toggles', { method: 'POST', body: JSON.stringify({ feature, enabled }) }),
+  getSystemControls: () => fetchWithAuth('/admin/toggles', { cache: 'no-store' }),
+  getOrganization: () => fetchWithAuth('/admin/organization', { cache: 'no-store' }),
+  renameOrganization: (name: string) => fetchWithAuth('/admin/organization', { method: 'PATCH', body: JSON.stringify({ name }) }),
 
   // Error Logs
   getErrors: (params?: { level?: string; resolved?: boolean; source?: string; limit?: number; offset?: number }) => {
@@ -205,6 +237,16 @@ export const adminApi = {
   verifyAuditChain: (attemptId: string) => fetchWithAuth(`/admin/exam-security/proctor-logs/${attemptId}/verify`),
 
   // Exam Sessions (Device binding)
+  getExamOperations: (courseId: string, signal?: AbortSignal) => fetchWithAuth(`/exams/modules/${encodeURIComponent(courseId)}/operations`, { signal }),
+  createExamQuiz: (courseId: string, title: string) => fetchWithAuth(`/lms/courses/${encodeURIComponent(courseId)}/quizzes`, {
+    method: 'POST', body: JSON.stringify({ title, isPublished: false }),
+  }),
+  publishExamQuiz: (quizId: string) => fetchWithAuth(`/lms/quizzes/${encodeURIComponent(quizId)}`, {
+    method: 'PUT', body: JSON.stringify({ isPublished: true }),
+  }),
+  extractQuestions: (body: FormData | string) => fetchWithAuth('/exams/extract-questions', { method: 'POST', body }),
+  importQuestions: (data: { quizId: string; questions: unknown[]; shuffle: boolean }) =>
+    fetchWithAuth('/exams/import-set', { method: 'POST', body: JSON.stringify(data) }),
   getExamSession: (attemptId: string) => fetchWithAuth(`/admin/exam-security/sessions/${attemptId}`),
   getExamSessions: (examId: string) => fetchWithAuth(`/admin/exam-security/sessions/exam/${examId}`),
 
@@ -222,6 +264,8 @@ export const adminApi = {
 
   // Sections Management
   getSections: (courseId: string) => fetchWithAuth(`/admin/lms/courses/${courseId}/sections`),
+  reorderCourse: (courseId: string, order: { kind: 'sections'; ids: string[] } | { kind: 'lessons'; sectionId: string; ids: string[] }) =>
+    fetchWithAuth(`/lms/courses/${courseId}/reorder`, { method: 'PUT', body: JSON.stringify(order) }),
   getSectionDetail: (sectionId: string) => fetchWithAuth(`/admin/lms/sections/${sectionId}`),
   createSection: (courseId: string, data: { title: string; description?: string; orderIndex?: number }) =>
     fetchWithAuth(`/admin/lms/courses/${courseId}/sections`, { method: 'POST', body: JSON.stringify(data) }),
@@ -265,13 +309,19 @@ export const adminApi = {
     fetchWithAuth('/admin/enrollments', { method: 'POST', body: JSON.stringify(data) }),
   deleteEnrollment: (data: { userId: string; courseId: string }) =>
     fetchWithAuth('/admin/enrollments', { method: 'DELETE', body: JSON.stringify(data) }),
+  updateEnrollmentStatus: (data: { userId: string; courseId: string; status: 'ACTIVE' | 'CANCELLED' }) =>
+    fetchWithAuth('/admin/enrollments', { method: 'PATCH', body: JSON.stringify(data) }),
 
   // Course Stats
   getCoursesStats: () => fetchWithAuth('/admin/courses/stats'),
 
   // Website CMS
   getWebsiteCms: () => fetchWithAuth('/admin/website/public'),
-  updateWebsiteCms: (data: any) => fetchWithAuth('/admin/website', { method: 'PUT', body: JSON.stringify(data) }),
+  getWebsiteDraft: () => fetchWithAuth('/admin/website/draft', { cache: 'no-store' }),
+  saveWebsiteDraft: (content: unknown, revision: string | null) =>
+    fetchWithAuth('/admin/website/draft', { method: 'PUT', body: JSON.stringify({ content, revision }) }),
+  publishWebsiteDraft: (revision: string) =>
+    fetchWithAuth('/admin/website/publish', { method: 'POST', body: JSON.stringify({ revision }) }),
 };
 
 export const plansApi = {

@@ -1,14 +1,14 @@
 import { Router, Response } from 'express';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { lmsDB } from '../dbPostgres';
+import { inOrg, enrolledOrStaff } from '../services/tenant';
 
 const router = Router();
 
 // GET /api/chats/:courseId/messages - Get recent messages for a course chat room
-router.get('/:courseId/messages', authenticate, async (req: AuthRequest, res: Response) => {
+router.get('/:courseId/messages', authenticate, inOrg('course', 'params.courseId'), enrolledOrStaff, async (req: AuthRequest, res: Response) => {
   try {
-    const { courseId: rawCourseId } = req.params;
-    const courseId = Array.isArray(rawCourseId) ? rawCourseId[0] : rawCourseId;
+    const courseId = res.locals.owner.courseId;
     const limit = Number(req.query.limit) || 50;
     const messages = await lmsDB.getChatMessages(courseId, limit);
     res.json({ success: true, data: messages });
@@ -18,9 +18,8 @@ router.get('/:courseId/messages', authenticate, async (req: AuthRequest, res: Re
 });
 
 // POST /api/chats/:courseId/messages - Post a chat message
-router.post('/:courseId/messages', authenticate, async (req: AuthRequest, res: Response) => {
-  const { courseId: rawCourseId } = req.params;
-  const courseId = Array.isArray(rawCourseId) ? rawCourseId[0] : rawCourseId;
+router.post('/:courseId/messages', authenticate, inOrg('course', 'params.courseId'), enrolledOrStaff, async (req: AuthRequest, res: Response) => {
+  const courseId = res.locals.owner.courseId;
   const { message } = req.body;
 
   if (!message || !message.trim()) {

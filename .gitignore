@@ -7,3 +7,4 @@ dist/
 uploads/
 twelve_edu_persistent_storage/
 .DS_Store
+.local-exam-staging/

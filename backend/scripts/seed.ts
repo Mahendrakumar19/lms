@@ -2,10 +2,16 @@ import { lmsDB, authDB } from '../dbPostgres';
 import bcrypt from 'bcryptjs';
 
 export async function seedDatabase() {
+  // The demo accounts below have published passwords, so production gets only an admin,
+  // and only with a password supplied by the operator.
+  const isProduction = process.env.NODE_ENV === 'production';
+  const adminPassword = isProduction ? process.env.SEED_ADMIN_PASSWORD : 'Admin@123456';
+  if (!adminPassword) return;
+
   console.log('🌱 Starting Twelve Edu Database Seeding...');
 
   // 1. Seed Admin User
-  const adminPasswordHash = await bcrypt.hash('Admin@123456', 12);
+  const adminPasswordHash = await bcrypt.hash(adminPassword, 12);
   const studentPasswordHash = await bcrypt.hash('Student@123456', 12);
   const facultyPasswordHash = await bcrypt.hash('Faculty@123456', 12);
 
@@ -21,10 +27,12 @@ export async function seedDatabase() {
       isEmailVerified: true,
       isActive: true
     });
-    console.log('✅ Admin user created: admin@twelveedu.com / Admin@123456');
+    console.log(isProduction ? '✅ Admin user created: admin@twelveedu.com' : '✅ Admin user created: admin@twelveedu.com / Admin@123456');
   } else {
     console.log('✅ Admin user already exists');
   }
+
+  if (isProduction) return;
 
   const existingStudent = await authDB.findUserByEmail('student@twelveedu.com');
   if (!existingStudent) {

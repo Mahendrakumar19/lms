@@ -9,8 +9,9 @@ import compression from 'compression';
 import { initializeDatabase, shutdownDatabase, testDBConnection } from './dbPostgres';
 import { seedDatabase } from './scripts/seed';
 import { verifyEmailConnection } from './services/email';
+import { redis } from './config/redis';
 import { initializeSocket } from './socket';
-import { rateLimiters, examRateLimiters, admissionRateLimiters, skipHealthCheck } from './middleware/rateLimiter';
+import { generalApiRateLimit, rateLimiters, skipHealthCheck } from './middleware/rateLimiter';
 
 // Route modules
 import authRouter from './routes/auth';
@@ -147,7 +148,7 @@ app.use('/uploads', express.static(uploadsDir, {
 // Apply general API rate limiting to all routes (skip health checks)
 app.use((req, res, next) => {
   if (skipHealthCheck(req)) return next();
-  rateLimiters.api(req, res, next);
+  generalApiRateLimit(req, res, next);
 });
 
 // ============================================
@@ -161,11 +162,13 @@ initializeSocket(httpServer);
 // Auth routes - strict rate limiting to prevent brute force
 app.use('/api/auth', rateLimiters.auth, authRouter);
 
-// LMS routes - moderate rate limiting
-app.use('/api/lms', rateLimiters.api, lmsRouter);
+// These routers already use the global general limit.
+app.use('/api/lms', lmsRouter);
 
 // Live Classes routes - with specific rate limiting
-app.use('/api/lms/live-classes', rateLimiters.api, lmsLiveClassesRouter);
+// The router's own paths start with /live-classes; the second mount keeps the older doubled address working.
+app.use('/api/lms', lmsLiveClassesRouter);
+app.use('/api/lms/live-classes', lmsLiveClassesRouter);
 
 // Payments - optimized with caching
 app.use('/api/payments', (req, res, next) => {
@@ -177,10 +180,10 @@ app.use('/api/payments', (req, res, next) => {
 app.use('/api/quizzes', quizzesRouter);
 
 // Exam routes with specific rate limiting
-app.use('/api/exams', examRateLimiters.general, examsRouter);
+app.use('/api/exams', examsRouter);
 
 // Admission routes with specific rate limiting
-app.use('/api/admissions', admissionRateLimiters.general, admissionsRouter);
+app.use('/api/admissions', admissionsRouter);
 
 // Proctoring routes (high rate limit for real-time events)
 app.use('/api/proctoring', rateLimiters.proctor, proctoringRouter);
@@ -199,7 +202,7 @@ app.use('/api/gradebook', gradebookRouter);
 app.use('/api/forums', forumsRouter);
 
 // Plans & Role-Based Access Control
-app.use('/api/plans', rateLimiters.api, plansRouter);
+app.use('/api/plans', plansRouter);
 
 // Admin system-control routes (settings, toggles, error logs, audit, health)
 app.use('/api/admin', rateLimiters.admin, adminRouter);
@@ -221,24 +224,17 @@ app.get('/api/ready', async (_req, res) => {
   // Readiness check - verify DB and Redis
   try {
     const dbHealthy = await testDBConnection();
-    if (dbHealthy) {
-      res.json({
-        status: 'ready',
-        database: 'connected',
-        redis: 'connected',
-        timestamp: new Date().toISOString()
-      });
-    } else {
-      res.status(503).json({
-        status: 'not ready',
-        database: 'disconnected',
-        timestamp: new Date().toISOString()
-      });
-    }
-  } catch (err: any) {
+    const redisHealthy = redis.status === 'ready';
+    const ready = dbHealthy && (redisHealthy || process.env.NODE_ENV !== 'production');
+    res.status(ready ? 200 : 503).json({
+      status: ready ? 'ready' : 'not ready',
+      database: dbHealthy ? 'connected' : 'disconnected',
+      redis: redisHealthy ? 'connected' : 'disconnected',
+      timestamp: new Date().toISOString()
+    });
+  } catch {
     res.status(503).json({
       status: 'not ready',
-      error: err.message,
       timestamp: new Date().toISOString()
     });
   }

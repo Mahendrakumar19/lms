@@ -1,12 +1,23 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { authenticate, optionalAuth, AuthRequest } from '../middleware/auth';
-import { requireStudent, requireAdmin } from '../middleware/role';
-import { lmsDB, admissionDB, examSecurityDB } from '../dbPostgres';
+import { requireStudent, requireAdmin, requireSuperAdmin, requireFaculty } from '../middleware/role';
+import { lmsDB, admissionDB, systemDB } from '../dbPostgres';
 import { queryOne } from '../config/database';
-import { orgOf, belongsToOrg, crossOrg, loadCourseInOrg, loadUserInOrg } from '../services/tenant';
+import { coursePriceInPaise } from '../services/coursePricing';
+import certificatesRouter from './certificates';
+import studentExamRouter from './studentExam';
+import { isLiveQuiz } from '../services/liveExam';
+import {
+  orgOf, isStaff, belongsToOrg, crossOrg, loadCourseInOrg, loadUserInOrg,
+  ownerOf, inOrg, canManageCourse, enrolledOrStaff,
+} from '../services/tenant';
 
 const router = Router();
+router.use('/certificates', certificatesRouter);
+
+// What a student may see of a question row.
+const withoutAnswerKey = ({ correct_answer, explanation, ...question }: any) => question;
 
 async function verifyCourseOwnership(
   courseId: string,
@@ -18,14 +29,13 @@ async function verifyCourseOwnership(
     res.status(404).json({ success: false, error: 'Course not found' });
     return false;
   }
-  const role = String(user?.role || '').toUpperCase();
   const userOrg = user?.organizationId || 'default-org';
   // Checked before the admin shortcut: deleting a course cascades to its enrollments and payments.
   if (course.organizationId && course.organizationId !== userOrg) {
     res.status(403).json({ success: false, error: 'Cross-organization access denied' });
     return false;
   }
-  if (role === 'ADMIN') return true;
+  if (user?.role === 'admin') return true;
   if (!course.instructorId || course.instructorId !== user?.userId) {
     res.status(403).json({ success: false, error: 'Not authorized to modify this course' });
     return false;
@@ -36,13 +46,9 @@ async function verifyCourseOwnership(
 // GET /api/lms/courses - Public/Tenant-scoped: list courses
 router.get('/courses', optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const includeUnpublished = Boolean(req.user) && req.query.includeUnpublished === 'true';
-    const courses = await lmsDB.getCourses(includeUnpublished);
-    const userOrg = req.user?.organizationId || 'default-org';
-    const filtered = req.user
-      ? courses.filter((c: any) => !c.organizationId || c.organizationId === userOrg)
-      : courses.filter((c: any) => c.isPublished === true || c.isPublished === 1);
-    res.json({ success: true, data: filtered });
+    const includeUnpublished = isStaff(req) && req.query.includeUnpublished === 'true';
+    const courses = await lmsDB.getCourses(includeUnpublished, orgOf(req));
+    res.json({ success: true, data: courses });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -72,15 +78,19 @@ router.get('/courses/:id', optionalAuth, async (req: AuthRequest, res: Response)
       return;
     }
     const userOrg = req.user?.organizationId || 'default-org';
-    if (req.user && course.organizationId && course.organizationId !== userOrg) {
-      res.status(403).json({ success: false, error: 'Cross-organization access denied' });
-      return;
-    }
-    if (!req.user && course.isPublished !== true && course.isPublished !== 1) {
+    if (!req.user && (!belongsToOrg(course, userOrg) || !course.isPublished)) {
       res.status(404).json({ success: false, error: 'Course not found.', code: 'LMS_002' });
       return;
     }
-    res.json({ success: true, data: course });
+    if (!belongsToOrg(course, userOrg)) {
+      res.status(403).json({ success: false, error: 'Cross-organization access denied' });
+      return;
+    }
+    if (!course.isPublished && !isStaff(req)) {
+      res.status(404).json({ success: false, error: 'Course not found.', code: 'LMS_002' });
+      return;
+    }
+    res.json({ success: true, data: { ...course, priceInPaise: coursePriceInPaise(course) } });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -97,42 +107,39 @@ router.get('/courses/:id/sections', optionalAuth, async (req: AuthRequest, res: 
       return;
     }
     const userOrg = req.user?.organizationId || 'default-org';
-    if (req.user && course.organizationId && course.organizationId !== userOrg) {
-      res.status(403).json({ success: false, error: 'Cross-organization access denied' });
-      return;
-    }
-    if (!req.user && course.isPublished !== true && course.isPublished !== 1) {
+    if (!req.user && !belongsToOrg(course, userOrg)) {
       res.status(404).json({ success: false, error: 'Course not found.', code: 'LMS_002' });
       return;
     }
-    let enrolled = false;
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      try {
-        const { verifyAccessToken } = await import('../services/jwt');
-        const token = authHeader.split(' ')[1];
-        const payload = verifyAccessToken(token);
-        if (payload.role === 'admin' || payload.role === 'faculty') {
-          enrolled = true;
-        } else {
-          enrolled = await lmsDB.isEnrolled(payload.userId, id);
-        }
-      } catch {
-        enrolled = false;
-      }
+    if (!belongsToOrg(course, userOrg)) {
+      res.status(403).json({ success: false, error: 'Cross-organization access denied' });
+      return;
     }
+    if (!isStaff(req) && !course.isPublished) {
+      res.status(404).json({ success: false, error: 'Course not found.', code: 'LMS_002' });
+      return;
+    }
+    const staff = isStaff(req);
+    const enrolled = staff || (req.user ? await lmsDB.isEnrolled(req.user.userId, course.id) : false);
 
-    const sections = await lmsDB.getSectionsByCourseId(id);
+    const sections = await lmsDB.getSectionsByCourseId(course.id);
     const sectionsWithLessons = await Promise.all(
       sections.map(async (section: any) => {
         const lessons = await lmsDB.getLessonsBySectionId(section.id);
         return {
           ...section,
-          lessons: lessons.map((lesson: any) => ({
+          lessons: lessons.filter((lesson: any) => staff || lesson.isPublished !== false).map((lesson: any) => ({
             ...lesson,
             videoUrl: (enrolled || lesson.isFree) ? lesson.videoUrl : null,
             liveMeetingUrl: (enrolled || lesson.isFree) ? lesson.liveMeetingUrl : null,
             recordingUrl: (enrolled || lesson.isFree) ? lesson.recordingUrl : null,
+            playbackHlsUrl: (enrolled || lesson.isFree) ? lesson.playbackHlsUrl : null,
+            notesPdfUrl: (enrolled || lesson.isFree) ? lesson.notesPdfUrl : null,
+            dppPdfUrl: (enrolled || lesson.isFree) ? lesson.dppPdfUrl : null,
+            solutionPdfUrl: (enrolled || lesson.isFree) ? lesson.solutionPdfUrl : null,
+            // Whoever holds these can broadcast into the class.
+            liveStreamKey: staff ? lesson.liveStreamKey : undefined,
+            customRtmpUrl: staff ? lesson.customRtmpUrl : undefined,
             isLocked: !enrolled && !lesson.isFree
           }))
         };
@@ -172,8 +179,8 @@ router.get('/enrollments/me', authenticate, requireStudent, async (req: AuthRequ
 });
 
 // POST /api/lms/enrollments
-router.post('/enrollments', authenticate, async (req: AuthRequest, res: Response) => {
-  const { courseId, paymentOrderId, amountPaid } = req.body;
+router.post('/enrollments', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+  const { courseId, paymentOrderId } = req.body;
   if (!courseId) {
     res.status(400).json({ success: false, error: 'courseId is required.' });
     return;
@@ -185,7 +192,11 @@ router.post('/enrollments', authenticate, async (req: AuthRequest, res: Response
       res.status(failure.status).json(failure.body);
       return;
     }
-    // An enrollment may not cite an order that belongs to someone else.
+    if (!course.isPublished) {
+      res.status(404).json({ success: false, error: 'Course not found.' });
+      return;
+    }
+
     const order = paymentOrderId ? await lmsDB.findPaymentByRazorpayOrderId(String(paymentOrderId)) : null;
     if (order && !belongsToOrg(order, orgOf(req))) {
       const denied = crossOrg();
@@ -203,9 +214,18 @@ router.post('/enrollments', authenticate, async (req: AuthRequest, res: Response
       return;
     }
 
-    const enrollment = await lmsDB.createEnrollment(req.user!.userId, course.id, paymentOrderId, amountPaid, orgOf(req));
+    if (paymentOrderId || coursePriceInPaise(course) !== 0) {
+      res.status(402).json({ success: false, error: 'Complete checkout to enroll in this course.', code: 'PAYMENT_REQUIRED' });
+      return;
+    }
+
+    const enrollment = await lmsDB.createEnrollment(req.user!.userId, course.id, null, 0, orgOf(req));
     res.status(201).json({ success: true, data: enrollment });
   } catch (err: any) {
+    if (err.code === '23505') {
+      res.status(409).json({ success: false, error: 'An enrollment record already exists for this course.' });
+      return;
+    }
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -258,10 +278,9 @@ router.delete('/admin/enrollments', authenticate, requireAdmin, async (req: Auth
 });
 
 // GET /api/lms/progress/:courseId
-router.get('/progress/:courseId', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.get('/progress/:courseId', authenticate, requireStudent, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
-    const progress = await lmsDB.getUserProgress(req.user!.userId, courseId);
+    const progress = await lmsDB.getUserProgress(req.user!.userId, res.locals.owner.courseId);
     res.json({ success: true, data: progress });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -278,7 +297,7 @@ const ProgressSchema = z.object({
   lastPosition:   z.number().int().nonnegative().optional()
 });
 
-router.post('/progress', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.post('/progress', authenticate, requireStudent, inOrg('course', 'body.courseId'), async (req: AuthRequest, res: Response) => {
   const parsed = ProgressSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ success: false, error: parsed.error.issues[0].message });
@@ -286,7 +305,13 @@ router.post('/progress', authenticate, requireStudent, async (req: AuthRequest, 
   }
 
   try {
-    const ok = await lmsDB.saveProgress(req.user!.userId, parsed.data);
+    const courseId = res.locals.owner.courseId;
+    const lesson = await ownerOf('lesson', parsed.data.lessonId);
+    if (!lesson || lesson.courseId !== courseId) {
+      res.status(404).json({ success: false, error: 'Lesson not found in this course' });
+      return;
+    }
+    const ok = await lmsDB.saveProgress(req.user!.userId, { ...parsed.data, courseId });
     res.json({ success: ok });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -325,6 +350,29 @@ router.delete('/courses/:id', authenticate, async (req: AuthRequest, res: Respon
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
+});
+
+const reorderSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('sections'), ids: z.array(z.string().min(1).max(100)).min(1).max(500) }),
+  z.object({ kind: z.literal('lessons'), sectionId: z.string().min(1).max(100), ids: z.array(z.string().min(1).max(100)).min(1).max(500) })
+]);
+
+router.put('/courses/:id/reorder', authenticate, requireFaculty, inOrg('course', 'params.id'), canManageCourse, async (req: AuthRequest, res: Response, next) => {
+  const input = reorderSchema.safeParse(req.body);
+  if (!input.success) {
+    res.status(400).json({ success: false, error: 'Invalid curriculum order.' });
+    return;
+  }
+  try {
+    const { ids } = input.data;
+    const sectionId = input.data.kind === 'lessons' ? input.data.sectionId : undefined;
+    const updated = await lmsDB.reorderCurriculum(res.locals.owner.courseId, orgOf(req), ids, sectionId);
+    if (!updated) {
+      res.status(409).json({ success: false, error: 'The curriculum changed. Reload and try the reorder again.' });
+      return;
+    }
+    res.json({ success: true });
+  } catch (error) { next(error); }
 });
 
 // POST /api/lms/courses/:courseId/sections
@@ -435,7 +483,7 @@ router.delete('/lessons/:lessonId', authenticate, async (req: AuthRequest, res: 
 });
 
 // POST /api/lms/lessons/:lessonId/live-stream-credentials
-router.post('/lessons/:lessonId/live-stream-credentials', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/lessons/:lessonId/live-stream-credentials', authenticate, requireAdmin, inOrg('lesson', 'params.lessonId'), async (req: AuthRequest, res: Response) => {
   try {
     const lessonId = Array.isArray(req.params.lessonId) ? req.params.lessonId[0] : req.params.lessonId;
     const lesson = await lmsDB.getLessonById(lessonId);
@@ -477,7 +525,7 @@ router.post('/lessons/:lessonId/live-stream-credentials', authenticate, requireA
 });
 
 // POST /api/lms/lessons/:lessonId/live-status
-router.post('/lessons/:lessonId/live-status', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/lessons/:lessonId/live-status', authenticate, requireAdmin, inOrg('lesson', 'params.lessonId'), async (req: AuthRequest, res: Response) => {
   try {
     const lessonId = Array.isArray(req.params.lessonId) ? req.params.lessonId[0] : req.params.lessonId;
     const { isLive } = req.body || {};
@@ -513,47 +561,19 @@ router.post('/streaming/on-unpublish', async (req: Request, res: Response) => {
 });
 
 // GET /api/lms/courses/:courseId/quizzes
-router.get('/courses/:courseId/quizzes', async (req: Request, res: Response) => {
+router.get('/courses/:courseId/quizzes', optionalAuth, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
-    const includeUnpublished = req.query.includeUnpublished === 'true' || req.query.admin === 'true';
-    let enrolled = false;
-    let isAdminOrFaculty = includeUnpublished;
-
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1];
-      try {
-        const { verifyAccessToken } = await import('../services/jwt');
-        const payload = verifyAccessToken(token);
-        if (payload.role === 'admin' || payload.role === 'faculty') {
-          enrolled = true;
-          isAdminOrFaculty = true;
-        } else {
-          enrolled = await lmsDB.isEnrolled(payload.userId, courseId);
-        }
-      } catch {
-        enrolled = false;
-      }
-    }
-
-    const list = await lmsDB.getQuizzesByCourseId(courseId);
-    if (isAdminOrFaculty) {
-      res.json({ success: true, data: list });
-      return;
-    }
-    const published = list.filter((q: any) => q.isPublished !== false);
-    res.json({ success: true, data: published });
+    const list = await lmsDB.getQuizzesByCourseId(res.locals.owner.courseId);
+    res.json({ success: true, data: isStaff(req) ? list : list.filter((q: any) => q.is_published !== false) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
 // POST /api/lms/courses/:courseId/quizzes
-router.post('/courses/:courseId/quizzes', async (req, res) => {
+router.post('/courses/:courseId/quizzes', authenticate, inOrg('course', 'params.courseId'), canManageCourse, async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
-    const quiz = await lmsDB.createQuiz({ ...req.body, courseId });
+    const quiz = await lmsDB.createQuiz({ ...req.body, id: undefined, courseId: res.locals.owner.courseId });
     res.status(201).json({ success: true, data: quiz });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -561,7 +581,7 @@ router.post('/courses/:courseId/quizzes', async (req, res) => {
 });
 
 // PUT /api/lms/quizzes/:quizId
-router.put('/quizzes/:quizId', async (req, res) => {
+router.put('/quizzes/:quizId', authenticate, inOrg('quiz', 'params.quizId'), canManageCourse, async (req: AuthRequest, res: Response) => {
   try {
     const quizId = Array.isArray(req.params.quizId) ? req.params.quizId[0] : req.params.quizId;
     await lmsDB.updateQuiz(quizId, req.body);
@@ -572,7 +592,7 @@ router.put('/quizzes/:quizId', async (req, res) => {
 });
 
 // DELETE /api/lms/quizzes/:quizId
-router.delete('/quizzes/:quizId', async (req, res) => {
+router.delete('/quizzes/:quizId', authenticate, inOrg('quiz', 'params.quizId'), canManageCourse, async (req: AuthRequest, res: Response) => {
   try {
     const quizId = Array.isArray(req.params.quizId) ? req.params.quizId[0] : req.params.quizId;
     await lmsDB.deleteQuiz(quizId);
@@ -583,23 +603,38 @@ router.delete('/quizzes/:quizId', async (req, res) => {
 });
 
 // GET /api/lms/quizzes/:quizId/questions
-router.get('/quizzes/:quizId/questions', async (req, res) => {
+// Answer keys and explanations go to staff only.
+router.get('/quizzes/:quizId/questions', authenticate, inOrg('quiz', 'params.quizId'), enrolledOrStaff, async (req: AuthRequest, res: Response) => {
   try {
     const quizId = Array.isArray(req.params.quizId) ? req.params.quizId[0] : req.params.quizId;
+    const quiz = await lmsDB.getQuizById(quizId);
+    if (!quiz || (!isStaff(req) && quiz.is_published === false)) {
+      res.status(404).json({ success: false, error: 'Quiz not found.' });
+      return;
+    }
+    if (!isStaff(req) && await isLiveQuiz(quizId)) {
+      res.status(403).json({ success: false, error: 'Open this quiz through your scheduled live exam.' });
+      return;
+    }
     const list = await lmsDB.getQuestionsByQuizId(quizId);
-    res.json({ success: true, data: list });
+    res.json({ success: true, data: isStaff(req) ? list : list.map(withoutAnswerKey) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
 // POST /api/lms/quizzes/:quizId/questions
-router.post('/quizzes/:quizId/questions', async (req, res) => {
+router.post('/quizzes/:quizId/questions', authenticate, inOrg('quiz', 'params.quizId'), canManageCourse, async (req: AuthRequest, res: Response) => {
   try {
     const quizId = Array.isArray(req.params.quizId) ? req.params.quizId[0] : req.params.quizId;
     const body = { ...req.body, quizId };
     let question;
     if (body.id) {
+      const existing = await lmsDB.getQuestionById(body.id);
+      if (!existing || existing.quiz_id !== quizId) {
+        res.status(404).json({ success: false, error: 'Question not found in this quiz' });
+        return;
+      }
       await lmsDB.updateQuestion(body.id, body);
       question = body;
     } else {
@@ -612,7 +647,7 @@ router.post('/quizzes/:quizId/questions', async (req, res) => {
 });
 
 // PUT /api/lms/questions/:questionId
-router.put('/questions/:questionId', async (req, res) => {
+router.put('/questions/:questionId', authenticate, inOrg('question', 'params.questionId'), canManageCourse, async (req: AuthRequest, res: Response) => {
   try {
     const questionId = Array.isArray(req.params.questionId) ? req.params.questionId[0] : req.params.questionId;
     await lmsDB.updateQuestion(questionId, req.body);
@@ -623,7 +658,7 @@ router.put('/questions/:questionId', async (req, res) => {
 });
 
 // DELETE /api/lms/questions/:questionId
-router.delete('/questions/:questionId', async (req, res) => {
+router.delete('/questions/:questionId', authenticate, inOrg('question', 'params.questionId'), canManageCourse, async (req: AuthRequest, res: Response) => {
   try {
     const questionId = Array.isArray(req.params.questionId) ? req.params.questionId[0] : req.params.questionId;
     await lmsDB.deleteQuestion(questionId);
@@ -634,10 +669,9 @@ router.delete('/questions/:questionId', async (req, res) => {
 });
 
 // GET /api/lms/courses/:courseId/assignments
-router.get('/courses/:courseId/assignments', async (req, res) => {
+router.get('/courses/:courseId/assignments', authenticate, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
-    const list = await lmsDB.getAssignmentsByCourseId(courseId);
+    const list = await lmsDB.getAssignmentsByCourseId(res.locals.owner.courseId);
     res.json({ success: true, data: list });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -645,10 +679,9 @@ router.get('/courses/:courseId/assignments', async (req, res) => {
 });
 
 // POST /api/lms/courses/:courseId/assignments
-router.post('/courses/:courseId/assignments', async (req, res) => {
+router.post('/courses/:courseId/assignments', authenticate, inOrg('course', 'params.courseId'), canManageCourse, async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
-    const assign = await lmsDB.createAssignment({ ...req.body, courseId });
+    const assign = await lmsDB.createAssignment({ ...req.body, id: undefined, courseId: res.locals.owner.courseId });
     res.status(201).json({ success: true, data: assign });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -656,7 +689,7 @@ router.post('/courses/:courseId/assignments', async (req, res) => {
 });
 
 // PUT /api/lms/assignments/:assignmentId
-router.put('/assignments/:assignmentId', async (req, res) => {
+router.put('/assignments/:assignmentId', authenticate, inOrg('assignment', 'params.assignmentId'), canManageCourse, async (req: AuthRequest, res: Response) => {
   try {
     const assignmentId = Array.isArray(req.params.assignmentId) ? req.params.assignmentId[0] : req.params.assignmentId;
     await lmsDB.updateAssignment(assignmentId, req.body);
@@ -667,7 +700,7 @@ router.put('/assignments/:assignmentId', async (req, res) => {
 });
 
 // DELETE /api/lms/assignments/:assignmentId
-router.delete('/assignments/:assignmentId', async (req, res) => {
+router.delete('/assignments/:assignmentId', authenticate, inOrg('assignment', 'params.assignmentId'), canManageCourse, async (req: AuthRequest, res: Response) => {
   try {
     const assignmentId = Array.isArray(req.params.assignmentId) ? req.params.assignmentId[0] : req.params.assignmentId;
     await lmsDB.deleteAssignment(assignmentId);
@@ -678,7 +711,7 @@ router.delete('/assignments/:assignmentId', async (req, res) => {
 });
 
 // GET /api/lms/assignments/:assignmentId/submissions
-router.get('/assignments/:assignmentId/submissions', async (req, res) => {
+router.get('/assignments/:assignmentId/submissions', authenticate, inOrg('assignment', 'params.assignmentId'), canManageCourse, async (req: AuthRequest, res: Response) => {
   try {
     const assignmentId = Array.isArray(req.params.assignmentId) ? req.params.assignmentId[0] : req.params.assignmentId;
     const submissions = await lmsDB.getAssignmentSubmissions(assignmentId);
@@ -689,14 +722,14 @@ router.get('/assignments/:assignmentId/submissions', async (req, res) => {
 });
 
 // GET /api/lms/mains/tests
-router.get('/mains/tests', async (req: Request, res: Response) => {
+router.get('/mains/tests', authenticate, inOrg('course', 'query.testSeriesId', { optional: true }), async (req: AuthRequest, res: Response) => {
   try {
     const { testSeriesId } = req.query;
     let list: any[] = [];
     if (testSeriesId && typeof testSeriesId === 'string') {
-      list = await lmsDB.getAssignmentsByTestSeriesId(testSeriesId);
+      list = await lmsDB.getAssignmentsByTestSeriesId(res.locals.owner.courseId);
     } else {
-      list = await lmsDB.getAllMainsAssignments();
+      list = await lmsDB.getAllMainsAssignments(orgOf(req));
     }
     res.json({ success: true, data: list });
   } catch (err: any) {
@@ -705,7 +738,7 @@ router.get('/mains/tests', async (req: Request, res: Response) => {
 });
 
 // POST /api/lms/mains/tests/:id/submit
-router.post('/mains/tests/:id/submit', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.post('/mains/tests/:id/submit', authenticate, requireStudent, inOrg('assignment', 'params.id'), async (req: AuthRequest, res: Response) => {
   const assignmentId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const { submissionUrl, submissionText } = req.body;
 
@@ -739,7 +772,7 @@ router.get('/mains/submissions/me', authenticate, requireStudent, async (req: Au
 });
 
 // GET /api/lms/admin/students/:userId/attempts
-router.get('/admin/students/:userId/attempts', authenticate, requireAdmin, async (req: Request, res: Response) => {
+router.get('/admin/students/:userId/attempts', authenticate, requireAdmin, inOrg('user', 'params.userId'), async (req: Request, res: Response) => {
   try {
     const userId = Array.isArray(req.params.userId) ? req.params.userId[0] : req.params.userId;
     const attempts = await lmsDB.getAllStudentQuizAttempts(userId);
@@ -750,9 +783,9 @@ router.get('/admin/students/:userId/attempts', authenticate, requireAdmin, async
 });
 
 // GET /api/lms/admin/mains-submissions
-router.get('/admin/mains-submissions', authenticate, requireAdmin, async (req: Request, res: Response) => {
+router.get('/admin/mains-submissions', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
-    const submissions = await lmsDB.getAllMainsSubmissionsForAdmin();
+    const submissions = await lmsDB.getAllMainsSubmissionsForAdmin(orgOf(req));
     res.json({ success: true, data: submissions });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -760,21 +793,25 @@ router.get('/admin/mains-submissions', authenticate, requireAdmin, async (req: R
 });
 
 // PUT /api/lms/admin/mains-submissions/:submissionId/evaluate
-router.put('/admin/mains-submissions/:submissionId/evaluate', authenticate, requireAdmin, async (req: Request, res: Response) => {
+router.put('/admin/mains-submissions/:submissionId/evaluate', authenticate, requireAdmin, inOrg('submission', 'params.submissionId'), async (req: AuthRequest, res: Response) => {
   const { grade, feedback, evaluatedCopyUrl, status } = req.body;
   const submissionId = Array.isArray(req.params.submissionId) ? req.params.submissionId[0] : req.params.submissionId;
   try {
-    const ok = await lmsDB.evaluateMainsSubmission(submissionId, { grade, feedback, evaluatedCopyUrl, status: status || 'Evaluated' });
+    const ok = await lmsDB.evaluateMainsSubmission(submissionId, { grade, feedback, evaluatedCopyUrl, status: status || 'Evaluated', evaluatedBy: req.user!.userId });
     res.json({ success: ok, message: 'Mains submission evaluated successfully.' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// GET /api/lms/admin/database/export
-router.get('/admin/database/export', async (req: Request, res: Response) => {
+// GET /api/lms/admin/database/export - every organization's data, so platform super-admins only
+router.get('/admin/database/export', authenticate, requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const data = await lmsDB.exportBackup();
+    await systemDB.logAudit({
+      actorId: req.user!.userId, actorEmail: req.user!.email, action: 'DATABASE_EXPORTED',
+      entityType: 'database', ipAddress: req.ip, userAgent: req.headers['user-agent'],
+    });
     const fileName = `twelve_edu_db_backup_${new Date().toISOString().split('T')[0]}.json`;
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
@@ -784,10 +821,10 @@ router.get('/admin/database/export', async (req: Request, res: Response) => {
   }
 });
 
-// GET /api/exams/modules - Public: list exam modules
-router.get('/exams/modules', async (req, res) => {
+// GET /api/lms/exams/modules - list the organization's exam modules
+router.get('/exams/modules', authenticate, async (req: AuthRequest, res: Response) => {
   try {
-    const list = await lmsDB.getExamModules();
+    const list = await lmsDB.getExamModules(orgOf(req));
     res.json({ success: true, data: list });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -795,14 +832,15 @@ router.get('/exams/modules', async (req, res) => {
 });
 
 // GET /api/exams/modules/:courseId
-router.get('/exams/modules/:courseId', async (req: Request, res: Response) => {
+router.get('/exams/modules/:courseId', authenticate, inOrg('course', 'params.courseId'), enrolledOrStaff, async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
+    const courseId = res.locals.owner.courseId;
     const module = await lmsDB.getExamModuleByCourseId(courseId);
     if (!module) {
       res.status(404).json({ success: false, error: 'Exam module not found.' });
       return;
     }
+    if (!isStaff(req)) module.quizzes = module.quizzes.filter((q: any) => q.is_published !== false);
     res.json({ success: true, data: module });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -810,15 +848,20 @@ router.get('/exams/modules/:courseId', async (req: Request, res: Response) => {
 });
 
 // GET /api/exams/modules/:courseId/quiz/:quizId
-router.get('/exams/modules/:courseId/quiz/:quizId', async (req: Request, res: Response) => {
+router.get('/exams/modules/:courseId/quiz/:quizId', authenticate, inOrg('course', 'params.courseId'), enrolledOrStaff, async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
+    const courseId = res.locals.owner.courseId;
     const quizId = Array.isArray(req.params.quizId) ? req.params.quizId[0] : req.params.quizId;
+    if (!isStaff(req) && await isLiveQuiz(quizId)) {
+      res.status(403).json({ success: false, error: 'Open this quiz through your scheduled live exam.' });
+      return;
+    }
     const quiz = await lmsDB.getExamQuiz(courseId, quizId);
-    if (!quiz) {
+    if (!quiz || (!isStaff(req) && quiz.is_published === false)) {
       res.status(404).json({ success: false, error: 'Quiz not found.' });
       return;
     }
+    if (!isStaff(req)) quiz.questions = quiz.questions.map(withoutAnswerKey);
     res.json({ success: true, data: quiz });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -826,12 +869,16 @@ router.get('/exams/modules/:courseId/quiz/:quizId', async (req: Request, res: Re
 });
 
 // POST /api/exams/modules/:courseId/quiz/:quizId/submit
-router.post('/exams/modules/:courseId/quiz/:quizId/submit', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.post('/exams/modules/:courseId/quiz/:quizId/submit', authenticate, requireStudent, inOrg('course', 'params.courseId'), enrolledOrStaff, async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
+    const courseId = res.locals.owner.courseId;
     const quizId = Array.isArray(req.params.quizId) ? req.params.quizId[0] : req.params.quizId;
     const { answers, timeSpentSeconds, proctorData } = req.body;
 
+    if (!isStaff(req) && await isLiveQuiz(quizId)) {
+      res.status(403).json({ success: false, error: 'Submit this quiz through your scheduled live exam.' });
+      return;
+    }
     const result = await lmsDB.submitExamQuiz(req.user!.userId, courseId, quizId, answers, timeSpentSeconds, proctorData);
     res.json({ success: true, data: result });
   } catch (err: any) {
@@ -842,7 +889,7 @@ router.post('/exams/modules/:courseId/quiz/:quizId/submit', authenticate, requir
 // GET /api/exams/student/modules - Student enrolled exam modules
 router.get('/exams/student/modules', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
   try {
-    const modules = await lmsDB.getStudentExamModules(req.user!.userId);
+    const modules = await lmsDB.getStudentExamModules(req.user!.userId, orgOf(req));
     res.json({ success: true, data: modules });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -850,9 +897,9 @@ router.get('/exams/student/modules', authenticate, requireStudent, async (req: A
 });
 
 // GET /api/exams/modules/:courseId/schedule
-router.get('/exams/modules/:courseId/schedule', authenticate, async (req: AuthRequest, res: Response) => {
+router.get('/exams/modules/:courseId/schedule', authenticate, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
+    const courseId = res.locals.owner.courseId;
     const schedule = await lmsDB.getExamSchedule(courseId);
     res.json({ success: true, data: schedule });
   } catch (err: any) {
@@ -861,10 +908,10 @@ router.get('/exams/modules/:courseId/schedule', authenticate, async (req: AuthRe
 });
 
 // POST /api/exams/modules/:courseId/schedule - Admin: schedule exam
-router.post('/exams/modules/:courseId/schedule', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/exams/modules/:courseId/schedule', authenticate, requireAdmin, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
-    const schedule = await lmsDB.createExamSchedule({ ...req.body, courseId });
+    const courseId = res.locals.owner.courseId;
+    const schedule = await lmsDB.createExamSchedule({ ...req.body, courseId, createdBy: req.user!.userId });
     res.status(201).json({ success: true, data: schedule });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -872,9 +919,9 @@ router.post('/exams/modules/:courseId/schedule', authenticate, requireAdmin, asy
 });
 
 // GET /api/exams/modules/:courseId/results
-router.get('/exams/modules/:courseId/results', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.get('/exams/modules/:courseId/results', authenticate, requireStudent, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
+    const courseId = res.locals.owner.courseId;
     const results = await lmsDB.getExamResults(req.user!.userId, courseId);
     res.json({ success: true, data: results });
   } catch (err: any) {
@@ -909,124 +956,7 @@ router.post('/student/admit-card/:id/download', authenticate, requireStudent, as
   }
 });
 
-// ========== PRE-EXAM CHECK ENDPOINTS ==========
-
-// GET /api/student/exam/validate-token/:token - Validate exam token
-router.get('/student/exam/validate-token/:token', async (req: Request, res: Response) => {
-  try {
-    const token = Array.isArray(req.params.token) ? req.params.token[0] : req.params.token;
-    const validation = await examSecurityDB.validateExamToken(token);
-    if (!validation.valid) {
-      res.status(401).json({ success: false, error: validation.error });
-      return;
-    }
-    res.json({ success: true, data: validation.data });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// POST /api/student/exam/validate-device - Validate device fingerprint
-router.post('/student/exam/validate-device', async (req: Request, res: Response) => {
-  try {
-    const { token, fingerprint } = req.body;
-    if (!token || !fingerprint) {
-      res.status(400).json({ success: false, error: 'Token and fingerprint are required.' });
-      return;
-    }
-    const result = await examSecurityDB.validateDeviceForExam(token, fingerprint);
-    res.json({ success: true, data: result });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// GET /api/student/exam/check-vpn-proxy - Check for VPN/Proxy
-router.get('/student/exam/check-vpn-proxy', async (req: Request, res: Response) => {
-  try {
-    // In production, use IP geolocation service
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    const result = await examSecurityDB.checkVPNProxy(ip);
-    res.json({ success: true, data: result });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// ========== LIVE EXAM ENDPOINTS ==========
-
-// GET /api/student/exam/start/:token - Start exam session
-router.get('/student/exam/start/:token', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
-  try {
-    const token = Array.isArray(req.params.token) ? req.params.token[0] : req.params.token;
-    const session = await examSecurityDB.startExamSession(req.user!.userId, token);
-    if (!session) {
-      res.status(401).json({ success: false, error: 'Invalid or expired exam token.' });
-      return;
-    }
-    res.json({ success: true, data: session });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// POST /api/student/exam/:attemptId/save - Auto-save answers
-router.post('/student/exam/:attemptId/save', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
-  try {
-    const attemptId = Array.isArray(req.params.attemptId) ? req.params.attemptId[0] : req.params.attemptId;
-    const result = await examSecurityDB.saveExamAnswers(attemptId, req.user!.userId, req.body);
-    res.json({ success: true, data: result });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// POST /api/student/exam/:attemptId/submit - Submit exam
-router.post('/student/exam/:attemptId/submit', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
-  try {
-    const attemptId = Array.isArray(req.params.attemptId) ? req.params.attemptId[0] : req.params.attemptId;
-    const result = await examSecurityDB.submitExam(attemptId, req.user!.userId, req.body);
-    res.json({ success: true, data: result });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// POST /api/student/exam/:attemptId/proctoring-events - Submit proctoring events
-router.post('/student/exam/:attemptId/proctoring-events', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
-  try {
-    const attemptId = Array.isArray(req.params.attemptId) ? req.params.attemptId[0] : req.params.attemptId;
-    const { events } = req.body;
-    await examSecurityDB.saveProctoringEvents(attemptId, req.user!.userId, events);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// GET /api/student/exam/result/:attemptId - Get exam result
-router.get('/student/exam/result/:attemptId', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
-  try {
-    const attemptId = Array.isArray(req.params.attemptId) ? req.params.attemptId[0] : req.params.attemptId;
-    const result = await examSecurityDB.getExamResult(attemptId, req.user!.userId);
-    if (!result) {
-      res.status(404).json({ success: false, error: 'Result not found.' });
-      return;
-    }
-    res.json({ success: true, data: result });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// GET /api/student/exam/results - Get all exam results for student
-router.get('/student/exam/results', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
-  try {
-    const results = await lmsDB.getStudentExamResults(req.user!.userId);
-    res.json({ success: true, data: results });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
+// Admission exam for students: checks, live exam and results
+router.use('/student/exam', studentExamRouter);
 
 export default router;

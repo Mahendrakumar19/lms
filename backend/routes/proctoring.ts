@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
-import { authenticate, optionalAuth, AuthRequest } from '../middleware/auth';
+import { authenticate, AuthRequest } from '../middleware/auth';
+import { inOrg, enrolledOrStaff, ownerOf } from '../services/tenant';
 import { requireAdmin, requireStudent } from '../middleware/role';
 import { lmsDB, examSecurityDB, systemDB } from '../dbPostgres';
 import { v4 as uuidv4 } from 'uuid';
@@ -16,7 +17,7 @@ const param = (v: string | string[]): string => (Array.isArray(v) ? v[0] : v);
 
 // POST /api/proctoring/initialize - Initialize proctoring session (before exam starts)
 // Called when student clicks "Start Exam" - sets up exam_session and validates SEB/camera
-router.post('/initialize', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.post('/initialize', authenticate, requireStudent, inOrg('quiz', 'body.quizId'), async (req: AuthRequest, res: Response) => {
   try {
     const { quizId, attemptId } = req.body; // attemptId for resume, optional
 
@@ -41,7 +42,7 @@ router.post('/initialize', authenticate, requireStudent, async (req: AuthRequest
 
     // Get quiz details
     const quiz = await lmsDB.getQuizById(quizId);
-    if (!quiz) {
+    if (!quiz || quiz.is_published === false) {
       res.status(404).json({ success: false, error: 'Quiz not found' });
       return;
     }
@@ -65,7 +66,7 @@ router.post('/initialize', authenticate, requireStudent, async (req: AuthRequest
     // If resuming, check existing session
     if (attemptId && sessionBindingEnabled && allowReentry) {
       const existingSession = await examSecurityDB.getExamSessionByAttempt(attemptId);
-      if (existingSession && existingSession.status === 'active') {
+      if (existingSession && existingSession.user_id === req.user!.userId && existingSession.status === 'active') {
         return res.json({
           success: true,
           data: {
@@ -149,7 +150,7 @@ const startProctoringSchema = z.object({
   micGranted: z.boolean().optional()
 });
 
-router.post('/start', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.post('/start', authenticate, requireStudent, inOrg('quiz', 'body.quizId'), enrolledOrStaff, async (req: AuthRequest, res: Response) => {
   try {
     const parsed = startProctoringSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -158,6 +159,13 @@ router.post('/start', authenticate, requireStudent, async (req: AuthRequest, res
     }
 
     const { quizId, attemptId, fingerprint, sebClientHash, sebBrowserExamKey, cameraGranted, micGranted } = parsed.data;
+
+    // A client-chosen attempt id must be new or the caller's own.
+    const attemptOwner = attemptId ? await ownerOf('attempt', attemptId) : null;
+    if (attemptOwner && attemptOwner.userId !== req.user!.userId) {
+      res.status(403).json({ success: false, error: 'This attempt belongs to another account' });
+      return;
+    }
 
     // Check force camera
     const forceCamera = await systemDB.getSettingValue('exam.proctoring.force_camera', true);
@@ -335,11 +343,11 @@ router.post('/event', authenticate, requireStudent, async (req: AuthRequest, res
 });
 
 // GET /api/proctoring/question-paper/:quizId - Decrypt and serve question paper (at exam start time)
-router.get('/question-paper/:quizId', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.get('/question-paper/:quizId', authenticate, requireStudent, inOrg('quiz', 'params.quizId'), async (req: AuthRequest, res: Response) => {
   try {
     const quizId = param(req.params.quizId);
     const quiz = await lmsDB.getQuizById(quizId);
-    if (!quiz) {
+    if (!quiz || quiz.is_published === false) {
       res.status(404).json({ success: false, error: 'Quiz not found' });
       return;
     }
@@ -418,7 +426,14 @@ router.get('/question-paper/:quizId', authenticate, requireStudent, async (req: 
       return;
     }
 
-    const questions = JSON.parse(decrypted);
+    const questions = JSON.parse(decrypted).map((question: any) => ({
+      id: question.id,
+      questionText: question.questionText,
+      type: question.type,
+      options: question.options,
+      marks: question.marks,
+      orderIndex: question.orderIndex
+    }));
 
     // Log paper access
     await examSecurityDB.logProctorEvent({
@@ -446,7 +461,7 @@ router.get('/question-paper/:quizId', authenticate, requireStudent, async (req: 
 });
 
 // GET /api/proctoring/verify-chain/:attemptId - Verify audit chain integrity (admin)
-router.get('/verify-chain/:attemptId', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/verify-chain/:attemptId', authenticate, requireAdmin, inOrg('attempt', 'params.attemptId'), async (req: AuthRequest, res: Response) => {
   try {
     const attemptId = param(req.params.attemptId);
     const verification = await examSecurityDB.verifyAuditChain(attemptId);

@@ -1,7 +1,9 @@
-import { Router, Request, Response } from 'express';
+import { Router, Response } from 'express';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
+import { v4 as uuidv4 } from 'uuid';
+import { authenticate, AuthRequest } from '../middleware/auth';
 
 const router = Router();
 
@@ -15,19 +17,26 @@ const storage = multer.diskStorage({
   filename: (_req, file, cb) => {
     const ext = path.extname(file.originalname);
     const baseName = path.basename(file.originalname, ext).replace(/\s+/g, '_').replace(/[^a-zA-Z0-9._-]/g, '_');
-    cb(null, `${baseName}_${Date.now()}${ext}`);
+    // Uploads are served without a login, so the name must not be guessable.
+    cb(null, `${baseName}_${uuidv4()}${ext}`);
   }
 });
 
 const upload = multer({
   storage,
-  limits: { fileSize: 50 * 1024 * 1024 } // 50MB
+  limits: { fileSize: 50 * 1024 * 1024 }, // 50MB
+  fileFilter: (req, file, cb) => {
+    // These would run as a web page on the API's own origin.
+    const blocked = ['.html', '.htm', '.xhtml', '.svg', '.xml', '.js', '.mjs'].includes(path.extname(file.originalname).toLowerCase());
+    if (blocked) (req as any).blockedFileType = true;
+    cb(null, !blocked);
+  }
 });
 
 // POST /api/uploads
-router.post('/', upload.single('file'), (req: Request, res: Response) => {
+router.post('/', authenticate, upload.single('file'), (req: AuthRequest, res: Response) => {
   if (!req.file) {
-    res.status(400).json({ success: false, error: 'No file uploaded.' });
+    res.status(400).json({ success: false, error: (req as any).blockedFileType ? 'This file type is not allowed.' : 'No file uploaded.' });
     return;
   }
 

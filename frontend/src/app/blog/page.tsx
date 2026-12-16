@@ -5,93 +5,9 @@ import { Calendar, Search, User, Clock, X, BookOpen } from 'lucide-react';
 import SiteHeader from '@/components/layout/SiteHeader';
 import SiteFooter from '@/components/layout/SiteFooter';
 import { adminApi } from '@/services/api';
+import WebsiteArticleBody from '@/components/WebsiteArticleBody';
 
-interface BlogPost {
-  id: string;
-  title: string;
-  excerpt: string;
-  content: string;
-  date: string;
-  author: string;
-  tags: string[];
-  readTime: string;
-  category: 'exam' | 'strategy' | 'career';
-}
-
-const POSTS: BlogPost[] = [
-  {
-    id: 'jee-main-topper-interview',
-    title: "JEE Main Topper Interview: Rahul Mehta's Success Journey",
-    excerpt: 'Learn from the national topper about his study strategy, time management, and mock test approach.',
-    content:
-      'Consistent mock testing under timed conditions, weekly error analysis, and focusing on high-weightage fundamentals formed the core of Rahul’s preparation. He emphasizes reviewing every incorrect answer within 24 hours and keeping revision notes concise for the final 30 days.',
-    date: '2024-10-15',
-    author: 'NG-LMS Team',
-    tags: ['JEE Main', 'Topper Interview', 'Strategy'],
-    readTime: '8 min read',
-    category: 'exam',
-  },
-  {
-    id: 'neet-section-wise-strategy',
-    title: 'NEET Section-Wise Strategy for Maximum Marks',
-    excerpt: 'A detailed guide on how to approach each section of NEET to optimize your score.',
-    content:
-      'Start with Biology to build confidence and secure high-accuracy marks early. Reserve structured blocks for Chemistry and Physics numericals, and never spend more than 2 minutes stuck on a single question during the first pass.',
-    date: '2024-10-10',
-    author: 'Dr. Priya Sharma',
-    tags: ['NEET', 'Strategy', 'Tips'],
-    readTime: '6 min read',
-    category: 'strategy',
-  },
-  {
-    id: 'mock-test-analogy',
-    title: 'Why Mock Tests Are Your Best Learning Tool',
-    excerpt: 'Understanding the science behind mock tests and how to use them effectively for exam prep.',
-    content:
-      'Active recall under realistic exam pressure dramatically improves long-term retention compared to passive re-reading. Taking AI-proctored mocks also trains stamina, reduces exam anxiety, and surfaces subtle pacing issues.',
-    date: '2024-10-08',
-    author: 'Amit Singh',
-    tags: ['Mock Tests', 'Study Tips', 'Analysis'],
-    readTime: '5 min read',
-    category: 'strategy',
-  },
-  {
-    id: 'gate-score-percentile',
-    title: 'Understanding GATE Score vs Percentile: A Complete Guide',
-    excerpt: 'Learn how GATE scores are calculated and how percentile ranks work for admission planning.',
-    content:
-      'Your raw score is normalized across multi-session papers before computing the official GATE score out of 1000. Percentile reflects the percentage of candidates who scored equal to or below you in that paper.',
-    date: '2024-10-05',
-    author: 'Dr. Rajesh Kumar',
-    tags: ['GATE', 'Admission', 'Guide'],
-    readTime: '7 min read',
-    category: 'career',
-  },
-  {
-    id: 'upskilling-working-professionals',
-    title: 'How Working Professionals Build High-Growth Skills in 4 Hours a Week',
-    excerpt: 'A practical framework for balancing full-time work with continuous learning and certifications.',
-    content:
-      'Schedule two 90-minute focus blocks on weekdays and one hands-on project session on weekends. Pick outcome-driven courses with verifiable certificates and immediately apply one concept at work each week.',
-    date: '2024-10-01',
-    author: 'NG-LMS Team',
-    tags: ['Career', 'Working Pros', 'Upskilling'],
-    readTime: '5 min read',
-    category: 'career',
-  },
-  {
-    id: 'time-management-jee',
-    title: 'Mastering Time Management for 3-Hour Competitive Exams',
-    excerpt: 'Proven techniques to manage your time effectively during high-stakes exams.',
-    content:
-      'Use a two-pass strategy: answer all confident questions first, mark medium ones for review, and revisit hard problems only in the final 30 minutes. Practice this exact pacing in every mock test.',
-    date: '2024-09-28',
-    author: 'Dr. Neha Patel',
-    tags: ['JEE Main', 'Time Management', 'Strategy'],
-    readTime: '6 min read',
-    category: 'strategy',
-  },
-];
+import { starterArticles, type BlogPost } from '@/services/websiteArticles';
 
 export default function BlogPage() {
   const [searchTerm, setSearchTerm] = useState('');
@@ -102,14 +18,14 @@ export default function BlogPage() {
   useEffect(() => {
     adminApi.getWebsiteCms()
       .then((res) => {
-        if (res?.success && Array.isArray(res.data?.blogPosts) && res.data.blogPosts.length > 0) {
+        if (res?.success && Array.isArray(res.data?.blogPosts) && !res.data.useStarterArticles) {
           setCmsPosts(res.data.blogPosts);
         }
       })
       .catch(() => {});
   }, []);
 
-  const allPosts = cmsPosts || POSTS;
+  const allPosts = cmsPosts || starterArticles;
 
   const filteredPosts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -177,7 +93,7 @@ export default function BlogPage() {
               >
                 <div>
                   <div className="h-36 bg-gradient-to-br from-blue-600/10 to-indigo-600/10 flex items-center justify-center">
-                    <BookOpen className="w-10 h-10 text-blue-600/50" />
+                    {post.imageUrl ? <img src={post.imageUrl} alt="" className="h-full w-full object-cover" /> : <BookOpen className="w-10 h-10 text-blue-600/50" />}
                   </div>
                   <div className="p-5">
                     <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 mb-3">
@@ -203,7 +119,7 @@ export default function BlogPage() {
                   </div>
                 </div>
                 <div className="px-5 pb-5 flex flex-wrap gap-1.5">
-                  {post.tags.map((tag) => (
+                  {post.tags?.map((tag) => (
                     <span key={tag} className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-medium">
                       {tag}
                     </span>
@@ -237,9 +153,9 @@ export default function BlogPage() {
                 <span>{selectedPost.readTime}</span>
               </div>
               <p className="text-sm text-slate-700 leading-relaxed">{selectedPost.excerpt}</p>
-              <p className="text-sm text-slate-700 leading-relaxed">{selectedPost.content}</p>
+              <div className="text-sm text-slate-700 leading-relaxed"><WebsiteArticleBody content={selectedPost.content} format={selectedPost.format} /></div>
               <div className="flex flex-wrap gap-2 pt-2">
-                {selectedPost.tags.map((tag) => (
+                {selectedPost.tags?.map((tag) => (
                   <span key={tag} className="px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-medium">
                     {tag}
                   </span>

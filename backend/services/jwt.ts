@@ -1,6 +1,11 @@
 import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
 
+// The fallbacks below are public (they are in the repository), so anyone could forge tokens with them.
+if (process.env.NODE_ENV === 'production' && !(process.env.JWT_ACCESS_SECRET && process.env.JWT_REFRESH_SECRET)) {
+  throw new Error('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be set in production');
+}
+
 const ACCESS_SECRET  = process.env.JWT_ACCESS_SECRET  || 'twelve_edu_access_secret_change_in_production_64chars';
 const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'twelve_edu_refresh_secret_change_in_production_64chars';
 const ACCESS_EXPIRY  = (process.env.JWT_ACCESS_EXPIRY  || '30d') as string;
@@ -9,9 +14,11 @@ const REFRESH_EXPIRY = (process.env.JWT_REFRESH_EXPIRY || '30d') as string;
 export interface TokenPayload {
   userId: string;
   email: string;
-  role: 'student' | 'faculty' | 'admin';
+  role: 'student' | 'faculty' | 'admin' | 'invigilator';
   sessionId: string;
   organizationId?: string;
+  // Set by the auth middleware from the database; never trusted from a token.
+  isSuperAdmin?: boolean;
 }
 
 export function signAccessToken(payload: TokenPayload): string {

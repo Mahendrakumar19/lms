@@ -4,7 +4,7 @@
 
 -- Exam Question Papers
 CREATE TABLE IF NOT EXISTS exam_question_papers (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
     exam_id VARCHAR(255) NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
     version INTEGER NOT NULL DEFAULT 1,
     encrypted_questions BYTEA NOT NULL,
@@ -25,7 +25,7 @@ CREATE INDEX IF NOT EXISTS idx_exam_question_papers_exam ON exam_question_papers
 
 -- SEB Configs
 CREATE TABLE IF NOT EXISTS seb_configs (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
     name VARCHAR(100) NOT NULL UNIQUE,
     exam_id VARCHAR(255) REFERENCES courses(id) ON DELETE SET NULL,
     center_code VARCHAR(20),
@@ -73,66 +73,126 @@ INSERT INTO system_settings (key, value, value_type, category, label, descriptio
 ('exam.security.allowed_countries', '["IN"]', 'json', 'exam', 'Allowed Countries', 'ISO country codes allowed for exam access')
 ON CONFLICT (key) DO NOTHING;
 
--- Trigger function for updated_at (create if not exists)
-CREATE OR REPLACE FUNCTION update_updated_at_column()
-RETURNS TRIGGER AS $$
-BEGIN
-    NEW.updated_at = NOW();
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
--- Exam sessions - add missing columns
-ALTER TABLE exam_sessions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
-ALTER TABLE exam_sessions ADD COLUMN IF NOT EXISTS violation_count INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE exam_sessions ADD COLUMN IF NOT EXISTS warning_count INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE exam_sessions ADD COLUMN IF NOT EXISTS last_event_at TIMESTAMPTZ;
-
--- Proctor events partitioned table
-CREATE TABLE IF NOT EXISTS proctor_events (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    attempt_id VARCHAR(255) NOT NULL,
-    event_type VARCHAR(50) NOT NULL,
-    event_data JSONB NOT NULL,
-    timestamp_ms BIGINT NOT NULL,
+-- Device binding: one session per attempt
+CREATE TABLE IF NOT EXISTS exam_sessions (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    attempt_id VARCHAR(100) NOT NULL UNIQUE,
+    user_id VARCHAR(100) NOT NULL,
+    exam_id VARCHAR(100) NOT NULL,
+    fingerprint_hash VARCHAR(64) NOT NULL,
+    user_agent TEXT NOT NULL,
+    screen_resolution VARCHAR(20),
+    timezone VARCHAR(50),
+    language VARCHAR(10),
+    seb_client_hash VARCHAR(64),
+    seb_browser_exam_key VARCHAR(100),
+    seb_validated BOOLEAN NOT NULL DEFAULT false,
+    ip_address VARCHAR(50),
+    ip_country VARCHAR(2),
+    ip_region VARCHAR(50),
+    is_vpn BOOLEAN DEFAULT false,
+    is_proxy BOOLEAN DEFAULT false,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ended_at TIMESTAMPTZ,
+    status VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'terminated', 'abandoned')),
+    termination_reason VARCHAR(255),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-) PARTITION BY RANGE (timestamp_ms);
-
--- Create current month partition
-CREATE TABLE IF NOT EXISTS proctor_events_current PARTITION OF proctor_events
-FOR VALUES FROM (EXTRACT(EPOCH FROM DATE_TRUNC('month', CURRENT_DATE)) * 1000)
-TO (EXTRACT(EPOCH FROM DATE_TRUNC('month', CURRENT_DATE + INTERVAL '1 month')) * 1000);
-
-CREATE INDEX IF NOT EXISTS idx_proctor_events_attempt ON proctor_events(attempt_id);
-CREATE INDEX IF NOT EXISTS idx_proctor_events_type ON proctor_events(event_type);
-
--- Invigilator assignments
-CREATE TABLE IF NOT EXISTS invigilator_assignments (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    exam_center_id VARCHAR(255) REFERENCES exam_centers(id) ON DELETE CASCADE,
-    exam_shift_id VARCHAR(255) REFERENCES exam_shifts(id) ON DELETE CASCADE,
-    is_active BOOLEAN NOT NULL DEFAULT true,
-    created_by VARCHAR(255) NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(user_id, exam_center_id, exam_shift_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_inv_assignments_user ON invigilator_assignments(user_id);
-CREATE INDEX IF NOT EXISTS idx_inv_assignments_center ON invigilator_assignments(exam_center_id);
-CREATE INDEX IF NOT EXISTS idx_inv_assignments_shift ON invigilator_assignments(exam_shift_id);
-CREATE INDEX IF NOT EXISTS idx_inv_assignments_active ON invigilator_assignments(is_active);
+CREATE INDEX IF NOT EXISTS idx_exam_sessions_user ON exam_sessions(user_id, exam_id);
 
--- Trigger for invigilator_assignments
-CREATE OR REPLACE FUNCTION update_inv_assignments_updated_at()
+-- Proctoring audit log. Each row carries the hash of the previous row of the same attempt,
+-- so a changed or removed row can be detected. attempt_id has no foreign key because
+-- broadcasts are logged under a marker instead of an attempt.
+CREATE TABLE IF NOT EXISTS proctor_audit_logs (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    attempt_id VARCHAR(100) NOT NULL,
+    user_id VARCHAR(100) NOT NULL,
+    exam_id VARCHAR(100) NOT NULL,
+    event_type VARCHAR(50) NOT NULL,
+    severity VARCHAR(10) NOT NULL DEFAULT 'info' CHECK (severity IN ('info', 'warning', 'critical')),
+    message TEXT NOT NULL,
+    violation_count_at_event INTEGER,
+    time_elapsed_seconds INTEGER,
+    metadata JSONB,
+    chain_hash VARCHAR(64) NOT NULL,
+    previous_hash VARCHAR(64),
+    seq INTEGER NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (attempt_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_proctor_audit_exam ON proctor_audit_logs(exam_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_proctor_audit_violations ON proctor_audit_logs(event_type, severity) WHERE event_type IN ('violation', 'auto_submit');
+
+CREATE OR REPLACE FUNCTION generate_proctor_chain_hash(
+    p_attempt_id VARCHAR,
+    p_event_type VARCHAR,
+    p_severity VARCHAR,
+    p_message TEXT,
+    p_violation_count INTEGER,
+    p_time_elapsed INTEGER,
+    p_metadata JSONB,
+    p_previous_hash VARCHAR
+) RETURNS VARCHAR AS $$
+    SELECT encode(sha256(convert_to(
+        p_attempt_id || '|' || p_event_type || '|' || p_severity || '|' || p_message || '|' ||
+        COALESCE(p_violation_count::TEXT, '') || '|' || COALESCE(p_time_elapsed::TEXT, '') || '|' ||
+        COALESCE(p_metadata::TEXT, '') || '|' || COALESCE(p_previous_hash, ''), 'UTF8')), 'hex');
+$$ LANGUAGE sql;
+
+CREATE OR REPLACE FUNCTION set_proctor_chain_hash()
 RETURNS TRIGGER AS $$
+DECLARE
+    v_prev RECORD;
 BEGIN
-    NEW.updated_at = NOW();
+    -- Events of one attempt are chained one at a time; seq keeps their order when timestamps are equal
+    PERFORM pg_advisory_xact_lock(hashtext('proctor_audit:' || NEW.attempt_id));
+
+    SELECT chain_hash, seq INTO v_prev
+    FROM proctor_audit_logs
+    WHERE attempt_id = NEW.attempt_id
+    ORDER BY seq DESC
+    LIMIT 1;
+
+    NEW.seq := COALESCE(v_prev.seq, 0) + 1;
+    NEW.previous_hash := v_prev.chain_hash;
+    NEW.chain_hash := generate_proctor_chain_hash(
+        NEW.attempt_id, NEW.event_type, NEW.severity, NEW.message,
+        NEW.violation_count_at_event, NEW.time_elapsed_seconds, NEW.metadata, NEW.previous_hash
+    );
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS trg_inv_assignments_updated_at ON invigilator_assignments;
-CREATE TRIGGER trg_inv_assignments_updated_at BEFORE UPDATE ON invigilator_assignments
-    FOR EACH ROW EXECUTE FUNCTION update_inv_assignments_updated_at();
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('proctor_audit_logs') AND tgname = 'trg_proctor_audit_chain') THEN
+        CREATE TRIGGER trg_proctor_audit_chain BEFORE INSERT ON proctor_audit_logs
+            FOR EACH ROW EXECUTE FUNCTION set_proctor_chain_hash();
+    END IF;
+END $$;
+
+-- One row per event; is_valid is false where a row was changed or its predecessor is missing
+CREATE OR REPLACE FUNCTION verify_proctor_audit_chain(p_attempt_id VARCHAR)
+RETURNS TABLE (
+    event_id VARCHAR,
+    expected_hash VARCHAR,
+    actual_hash VARCHAR,
+    is_valid BOOLEAN,
+    event_created_at TIMESTAMPTZ
+) AS $$
+    SELECT e.id, e.expected, e.chain_hash,
+           e.expected = e.chain_hash AND e.previous_hash IS NOT DISTINCT FROM e.prior AND e.seq = e.position,
+           e.created_at
+    FROM (
+        SELECT l.*,
+               LAG(l.chain_hash) OVER w AS prior,
+               ROW_NUMBER() OVER w AS position,
+               generate_proctor_chain_hash(l.attempt_id, l.event_type, l.severity, l.message,
+                   l.violation_count_at_event, l.time_elapsed_seconds, l.metadata, l.previous_hash) AS expected
+        FROM proctor_audit_logs l
+        WHERE l.attempt_id = p_attempt_id
+        WINDOW w AS (ORDER BY l.seq)
+    ) e
+    ORDER BY e.seq;
+$$ LANGUAGE sql STABLE;

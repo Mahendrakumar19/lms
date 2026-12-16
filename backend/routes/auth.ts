@@ -1,3 +1,4 @@
+import { requireControl } from '../middleware/systemControls';
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
@@ -16,7 +17,7 @@ import { sendOTPEmail } from '../services/email';
 import { authDB } from '../dbPostgres';
 import { pool } from '../config/database';
 import { requireAdmin } from '../middleware/role';
-import { orgOf, loadUserInOrg } from '../services/tenant';
+import { orgOf, loadManagedUser } from '../services/tenant';
 
 const router = Router();
 
@@ -95,7 +96,7 @@ async function issueTokens(res: Response, user: { id: string; email: string; rol
 }
 
 // POST /api/auth/register
-router.post('/register', authLimiter, async (req: Request, res: Response) => {
+router.post('/register', authLimiter, requireControl('registration'), async (req: Request, res: Response) => {
   const parsed = RegisterSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ success: false, error: parsed.error.issues[0].message });
@@ -264,7 +265,8 @@ router.post('/send-otp', otpLimiter, async (req: Request, res: Response) => {
         console.warn(`[OTP] Email delivery failed for purpose ${purpose}:`, mailErr?.message || mailErr);
       }
     } else {
-      console.log(`[OTP] ${purpose} OTP for ${identifier}: ${otp}`);
+      // No SMS provider is connected; the code is printed for local development only.
+      if (process.env.NODE_ENV !== 'production') console.log(`[OTP] ${purpose} OTP for ${identifier}: ${otp}`);
     }
 
     res.json({ success: true, message: `OTP sent to your ${type}.` });
@@ -482,11 +484,12 @@ router.get('/profile', authenticate, async (req: AuthRequest, res: Response) => 
         fullName: user.fullName,
         email: user.email,
         mobile: user.mobile,
-        role: user.role,
+        role: req.user!.role,
         avatarUrl: user.avatarUrl,
         targetExam: user.targetExam || '',
         isEmailVerified: user.isEmailVerified,
         isActive: user.isActive,
+        isSuperAdmin: req.user!.isSuperAdmin === true,
       }
     });
   } catch (err: any) {
@@ -595,7 +598,7 @@ router.put('/users/:id/status', authenticate, requireAdmin, async (req: AuthRequ
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const { isActive } = req.body;
   try {
-    const { failure } = await loadUserInOrg(id, orgOf(req));
+    const { failure } = await loadManagedUser(req, id);
     if (failure) {
       res.status(failure.status).json(failure.body);
       return;
@@ -616,12 +619,12 @@ router.put('/users/:id/role', authenticate, requireAdmin, async (req: AuthReques
     return;
   }
   try {
-    const { failure } = await loadUserInOrg(id, orgOf(req));
+    const { failure } = await loadManagedUser(req, id);
     if (failure) {
       res.status(failure.status).json(failure.body);
       return;
     }
-    await authDB.updateProfile(id, { role });
+    await authDB.updateUserRole(id, role);
     res.json({ success: true, message: `Role updated to ${role}` });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -632,7 +635,7 @@ router.put('/users/:id/role', authenticate, requireAdmin, async (req: AuthReques
 router.delete('/users/:id', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   try {
-    const { failure } = await loadUserInOrg(id, orgOf(req));
+    const { failure } = await loadManagedUser(req, id);
     if (failure) {
       res.status(failure.status).json(failure.body);
       return;

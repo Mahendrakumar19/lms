@@ -42,3 +42,7 @@
 | `/api/payments/verify` refuses unsigned and fallback orders | 8 | **PASS** |
 
 Cross-module checks in this run: M1-2A admin edit of own course (ENR-28) **PASS**; M1-2A cross-organization course delete (ENR-27) **PASS** after a fix in `verifyCourseOwnership`; gradebook student list (ENR-11) **PASS**. The M1-2B and M1-2D suites were **NOT RUN** again; their rows above are earlier results. `exams.ts` changed in two call sites. The last two areas were **FAIL** in the first M1-2C run and were fixed afterwards.
+
+## Update 2026-12-16: roadmap completion
+
+Main suite: 1052 PASS, 0 FAIL, 2 NOT RUN. The M1-2C suite and its two reruns are described in section 2 of the final report. Method and full table: [FINAL_API_REGRESSION_REPORT.md](FINAL_API_REGRESSION_REPORT.md).

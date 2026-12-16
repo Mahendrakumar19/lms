@@ -1,10 +1,35 @@
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
-import { verifyAccessToken } from '../services/jwt';
+import { resolveTokenUser } from '../middleware/auth';
+import { checkOwner, ownerOf, isStaff, orgOf } from '../services/tenant';
+import { lmsDB } from '../dbPostgres';
 import { analyzeProctorFrame, createProctorSession, getProctorSession, updateProctorSession, incrementViolations, endProctorSession } from '../services/proctoringService';
 import { publishProctorEvent, subscribeToProctorEvents } from '../config/redis';
+import { attachLiveExamSocket } from './liveExam';
 
 let io: Server | null = null;
+
+// Sockets carry the same database-resolved user as HTTP requests, so the same helpers apply.
+const asRequest = (socket: Socket): any => ({ user: socket.data.user });
+
+// Students may use a new attempt id or their own; staff may watch attempts of their own organization.
+async function mayUseAttempt(socket: Socket, attemptId: string): Promise<boolean> {
+  const owner = await ownerOf('attempt', attemptId);
+  if (isStaff(asRequest(socket))) return owner?.organizationId === orgOf(asRequest(socket));
+  const holder = owner?.userId || getProctorSession(attemptId)?.userId;
+  return !holder || holder === socket.data.user.userId;
+}
+
+async function mayMonitorExam(socket: Socket, examId: string): Promise<boolean> {
+  const org = orgOf(asRequest(socket));
+  return Boolean((await checkOwner('exam', examId, org)).owner || (await checkOwner('attempt', examId, org)).owner);
+}
+
+async function mayJoinCourse(socket: Socket, courseId: string): Promise<boolean> {
+  const { owner } = await checkOwner('course', courseId, orgOf(asRequest(socket)));
+  if (!owner) return false;
+  return isStaff(asRequest(socket)) || lmsDB.isEnrolled(socket.data.user.userId, owner.courseId);
+}
 
 export function initializeSocket(server: HttpServer): Server {
   io = new Server(server, {
@@ -18,6 +43,7 @@ export function initializeSocket(server: HttpServer): Server {
     maxHttpBufferSize: 10 * 1024 * 1024, // 10MB for image frames
     transports: ['websocket', 'polling']
   });
+  attachLiveExamSocket(io);
 
   // Global middleware for authentication
   io.use(async (socket: Socket, next) => {
@@ -28,7 +54,7 @@ export function initializeSocket(server: HttpServer): Server {
         return next(new Error('Authentication required'));
       }
 
-      const decoded = verifyAccessToken(token as string);
+      const decoded = await resolveTokenUser(token as string);
       socket.data.user = decoded;
       next();
     } catch (err) {
@@ -47,7 +73,7 @@ export function initializeSocket(server: HttpServer): Server {
     socket.join(`user:${userId}`);
 
     // Join role room
-    socket.join(`role:${userRole}`);
+    socket.join(`org:${orgOf(asRequest(socket))}:role:${userRole}`);
 
     // Handle disconnection
     socket.on('disconnect', (reason) => {
@@ -76,9 +102,12 @@ export function initializeSocket(server: HttpServer): Server {
         return next(new Error('Attempt ID required'));
       }
 
-      const decoded = verifyAccessToken(token as string);
+      const decoded = await resolveTokenUser(token as string);
       socket.data.user = decoded;
       socket.data.attemptId = attemptId;
+      if (!(await mayUseAttempt(socket, attemptId))) {
+        return next(new Error('Attempt not accessible'));
+      }
       next();
     } catch (err) {
       next(new Error('Invalid token'));
@@ -101,8 +130,10 @@ export function initializeSocket(server: HttpServer): Server {
       socket.join(`admin:exam:${attemptId}`);
     }
 
-    // Create proctor session
-    createProctorSession(attemptId, userId, socket.handshake.query.quizId as string || '');
+    // Create proctor session. Staff only watch, and a reconnect must not reset the violation count.
+    if (userRole === 'student' && !getProctorSession(attemptId)) {
+      createProctorSession(attemptId, userId, socket.handshake.query.quizId as string || '');
+    }
 
     // Handle frame analysis
     socket.on('frame', async (data: { imageData: string; metadata: any }, callback) => {
@@ -208,7 +239,7 @@ export function initializeSocket(server: HttpServer): Server {
         return next(new Error('Authentication required'));
       }
 
-      const decoded = verifyAccessToken(token as string);
+      const decoded = await resolveTokenUser(token as string);
 
       if (decoded.role !== 'admin' && decoded.role !== 'faculty') {
         return next(new Error('Admin access required'));
@@ -225,7 +256,7 @@ export function initializeSocket(server: HttpServer): Server {
     const userId = socket.data.user.userId;
     console.log(`[Admin Socket] Connected: ${userId}`);
 
-    socket.join(`admin:all`);
+    socket.join(`org:${orgOf(asRequest(socket))}:admin:all`);
     socket.join(`admin:user:${userId}`);
 
     socket.on('disconnect', () => {
@@ -233,8 +264,10 @@ export function initializeSocket(server: HttpServer): Server {
     });
 
     // Subscribe to exam monitoring
-    socket.on('monitor:exam', (examId: string) => {
-      socket.join(`admin:exam:${examId}`);
+    socket.on('monitor:exam', async (examId: string, callback?: (result: any) => void) => {
+      const allowed = await mayMonitorExam(socket, examId).catch(() => false);
+      if (allowed) socket.join(`admin:exam:${examId}`);
+      if (typeof callback === 'function') callback(allowed ? { success: true } : { success: false, error: 'Exam not accessible' });
     });
 
     socket.on('unmonitor:exam', (examId: string) => {
@@ -253,7 +286,7 @@ export function initializeSocket(server: HttpServer): Server {
         return next(new Error('Authentication required'));
       }
 
-      const decoded = verifyAccessToken(token as string);
+      const decoded = await resolveTokenUser(token as string);
       socket.data.user = decoded;
       next();
     } catch (err) {
@@ -268,8 +301,10 @@ export function initializeSocket(server: HttpServer): Server {
     socket.join(`user:${userId}`);
 
     // Join course room
-    socket.on('join:course', (courseId: string) => {
-      socket.join(`course:${courseId}`);
+    socket.on('join:course', async (courseId: string, callback?: (result: any) => void) => {
+      const allowed = await mayJoinCourse(socket, courseId).catch(() => false);
+      if (allowed) socket.join(`course:${courseId}`);
+      if (typeof callback === 'function') callback(allowed ? { success: true } : { success: false, error: 'Course not accessible' });
     });
 
     socket.on('leave:course', (courseId: string) => {
@@ -279,6 +314,10 @@ export function initializeSocket(server: HttpServer): Server {
     // Send message
     socket.on('message', async (data: { courseId: string; message: string; type?: string }, callback) => {
       try {
+        // Only rooms that join:course let this socket into.
+        if (!socket.rooms.has(`course:${data.courseId}`)) {
+          return callback({ success: false, error: 'Join the course first' });
+        }
         // Save to database (would use lmsDB.createChatMessage)
         // Broadcast to course room
         chatIo.to(`course:${data.courseId}`).emit('message', {
@@ -298,6 +337,7 @@ export function initializeSocket(server: HttpServer): Server {
 
     // Typing indicator
     socket.on('typing', (data: { courseId: string; isTyping: boolean }) => {
+      if (!socket.rooms.has(`course:${data.courseId}`)) return;
       socket.to(`course:${data.courseId}`).emit('user:typing', {
         userId,
         userName: socket.data.user.fullName,
@@ -347,8 +387,8 @@ export function emitToAttempt(attemptId: string, event: string, data: any): void
   io?.to(`attempt:${attemptId}`).emit(event, data);
 }
 
-export function emitToAdmins(event: string, data: any): void {
-  io?.of('/admin').to('admin:all').emit(event, data);
+export function emitToAdmins(organizationId: string, event: string, data: any): void {
+  io?.of('/admin').to(`org:${organizationId}:admin:all`).emit(event, data);
 }
 
 export function emitExamScheduled(courseId: string, schedule: any): void {

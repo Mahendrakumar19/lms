@@ -18,16 +18,12 @@ export const pool = new Pool({
   statement_timeout: 30000,
   query_timeout: 30000,
   application_name: 'twelve-edu-api',
+  onConnect: async client => { await client.query('SET TIME ZONE UTC'); },
 });
 
-// Connection event handlers
-pool.on('connect', (client) => {
-  client.query('SET TIME ZONE UTC');
-});
-
-pool.on('error', (err, client) => {
+pool.on('error', (err) => {
+  // pg removes the failed idle connection. Other clients can reconnect after a database failover.
   console.error('[DB] Unexpected error on idle client', err);
-  process.exit(-1);
 });
 
 // Health check

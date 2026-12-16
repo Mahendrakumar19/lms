@@ -20,13 +20,24 @@ export interface WebhookResult {
  */
 export async function processVerifiedWebhookEvent(event: any): Promise<WebhookResult> {
   const type = event?.event;
-  if (type !== 'payment.captured' && type !== 'order.paid' && type !== 'payment.failed') {
+  if (type !== 'payment.captured' && type !== 'order.paid' && type !== 'payment.failed' && type !== 'refund.processed') {
     return { processed: false, reason: 'EVENT_IGNORED' };
   }
 
   const payment = event?.payload?.payment?.entity;
   if (typeof payment?.id !== 'string' || typeof payment?.order_id !== 'string') {
     return { processed: false, reason: 'MALFORMED_EVENT' };
+  }
+
+  if (type === 'refund.processed') {
+    const refund = event?.payload?.refund?.entity;
+    if (refund?.status !== 'processed' || refund.payment_id !== payment.id || refund.currency !== payment.currency ||
+        !Number.isSafeInteger(payment.amount) || !Number.isSafeInteger(payment.amount_refunded) ||
+        payment.amount_refunded <= 0 || payment.amount_refunded > payment.amount) {
+      return { processed: false, reason: 'MALFORMED_EVENT' };
+    }
+    const updated = await lmsDB.applyPaymentRefund(payment.order_id, payment.id, payment.amount, payment.currency, payment.amount_refunded === payment.amount);
+    return updated ? { processed: true } : { processed: false, reason: 'PAYMENT_NOT_FOUND_OR_NOT_CAPTURED' };
   }
 
   if (type === 'payment.failed') {

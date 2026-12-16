@@ -10,6 +10,7 @@ export interface User {
   avatarUrl?: string;
   targetExam?: string;
   isEmailVerified?: boolean;
+  isSuperAdmin?: boolean;
 }
 
 interface AuthState {

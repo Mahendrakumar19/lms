@@ -147,3 +147,35 @@ Correction during testing: on the first run PAY-08 (B against A) failed because 
 3. **`npm start` may drop `faculty.organization_id`.** It runs `prisma db push --accept-data-loss`, and the `faculty` model in `schema.prisma` lacks that column. Startup would then re-add it with every row set to `default-org`. Found by reading; not executed.
 4. **Earlier M1-2A evidence.** MT-02 to MT-05 and MT-07 recorded `404`, not `403`. Their fixture IDs were not UUIDs, which `getCourseById` does not look up, so those results may not have exercised the organization check. ENR-27 now covers course deletion with UUIDs.
 5. **Live-stream routes (`lms.ts`).** `live-stream-credentials` and `live-status` check for an admin but not the organization. Found by reading; not tested.
+
+## Update 2026-12-16: roadmap completion
+
+This replaces these earlier NOT RUN items and findings: the signed webhook, admission fee payments, refunds and enrollment status are now tested, and a priced course can no longer be joined without paying. Still not run: a real Razorpay payment (keys rejected). The Razorpay provider was stubbed in the test launcher only, because Razorpay rejects the keys in `.env`. Secrets in that process were test-only values. Method and full table: [FINAL_API_REGRESSION_REPORT.md](FINAL_API_REGRESSION_REPORT.md).
+
+| Test ID | Scenario | Expected | Actual | Database assertion | Result |
+|---|---|---|---|---|---|
+| X-ENR-CHECK | GET /api/lms/enrollments/check/:otherOrgId as stu | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-CRS-ENR | GET /api/admin/courses/:otherOrgId/enrollments as admin | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-ENR-ADM | POST /api/admin/enrollments as admin | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-ENR-ADM-DEL | DELETE /api/admin/enrollments as admin | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-PAY-GET | GET /api/payments/:otherOrgId as admin | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-PAY-ORDER | POST /api/payments/create-order as stu | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| N-24 | Verify other org order with valid signature | 403 | 403 Cross-organization access denied | other org's rows unchanged | **PASS** (x2) |
+| WH-10 | Webhook without signature | 400 | 400 | payment CREATED | **PASS** (x2) |
+| WH-11 (ST-07) | Webhook with invalid signature | 400 | 400 | payment CREATED | **PASS** (x2) |
+| WH-12 | Body altered after signing | 400 | 400 | payment CREATED | **PASS** (x2) |
+| WH-13 | Signed event, wrong amount | 2xx ignored | 200 | payment CREATED | **PASS** (x2) |
+| WH-14 | Signed event with forged org/user/course notes | 200 | 200 | payment PAID, enrolled in own org, other org unchanged | **PASS** (x2) |
+| WH-15 (ST-08) | Same event delivered again | 200 | 200 | 1 enrollment | **PASS** (x2) |
+| RF-01 | Refund other org's payment | 403 | 403 | other org unchanged | **PASS** (x2) |
+| RF-02 | Student requests a refund through the admin route | 403 | 403 | payment PAID | **PASS** (x2) |
+| RF-03 | Admin refund accepted (provider stubbed); state waits for the webhook | 202 | 202 | payment PAID | **PASS** (x2) |
+| RF-04 | Refund event with invalid signature | 400 | 400 | payment PAID | **PASS** (x2) |
+| RF-05 | Signed partial refund keeps access | 200 | 200 | payment PARTIALLY_REFUNDED, enrollment ACTIVE | **PASS** (x2) |
+| RF-06 | Signed full refund cancels access | 200 | 200 | payment REFUNDED, enrollment CANCELLED | **PASS** (x2) |
+| RF-07 | Refunded student opens the course chat | 403 | 403 | n/a | **PASS** (x2) |
+| ES-01 | Change other org's enrollment status | 403 | 403 | other org unchanged | **PASS** (x2) |
+| ES-02 | Change own enrollment status | 200 | 200 | CANCELLED | **PASS** (x2) |
+| AF-01 | Applicant cannot mark own form paid/confirmed | 200 | 200 Form updated | payment status and email unchanged: true | **PASS** (x2) |
+| AF-02 | Applicant cannot confirm payment without signature | 400 | 400 Payment signature verification failed | payment still CREATED: true | **PASS** (x2) |
+| AF-03 | Applicant with valid signature is confirmed | 200 | 200 Payment confirmed. Application confirmed! | payment PAID: true | **PASS** (x2) |

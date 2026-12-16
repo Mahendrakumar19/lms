@@ -2,83 +2,57 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter, useParams } from 'next/navigation';
+import Link from 'next/link';
 import { lmsApi } from '@/services/api';
-import QuizEngine from '@/components/lms/QuizEngine';
+
+type Answers = Record<string, string[]>;
 
 interface ExamSession {
-  id: string;
-  examId: string;
-  quizId: string;
   attemptId: string;
-  token: string;
   examTitle: string;
-  examDescription: string;
-  duration: number;
-  totalQuestions: number;
-  totalMarks: number;
-  negativeMarking: number;
-  passMarks: number;
-  startTime: string;
   endTime: string;
-  instructions: string;
-  proctoring: {
-    enabled: boolean;
-    forceCamera: boolean;
-    faceDetection: boolean;
-    tabSwitchDetection: boolean;
-    devToolsDetection: boolean;
-    copyPastePrevention: boolean;
-    maxViolations: number;
-    sebEnforced: boolean;
-  };
+  timeRemaining: number;
+  violations: number;
+  currentQuestionIndex: number;
+  answers: Answers;
+  markedForReview: string[];
+  proctoring: { enabled: boolean; forceCamera: boolean; maxViolations: number };
   questions: Array<{
     id: string;
     questionNumber: number;
     questionText: string;
     questionType: 'MCQ' | 'MSQ' | 'NUMERIC';
-    options: Array<{
-      id: string;
-      optionText: string;
-      optionOrder: number;
-    }>;
+    options: Array<{ id: string; optionText: string; optionOrder: number }>;
     marks: number;
     negativeMarks: number;
     sectionName?: string;
-    quizId?: string;
-    type?: string;
-    orderIndex?: number;
   }>;
-  sections: Array<{
-    id: string;
-    name: string;
-    questionCount: number;
-    marks: number;
-    timeLimit?: number;
-  }>;
-  studentInfo: {
-    name: string;
-    rollNumber: string;
-    admitCardNumber: string;
-    centerName: string;
-  };
+  sections: Array<{ id: string; name: string; questionCount: number; marks: number }>;
+  studentInfo: { name: string; rollNumber: string; admitCardNumber: string; centerName: string };
 }
 
 interface ExamState {
   currentQuestionIndex: number;
-  answers: Record<string, string[]>;
+  answers: Answers;
   markedForReview: string[];
   timeRemaining: number;
   violations: number;
   isSubmitted: boolean;
   isAutoSubmitted: boolean;
-  startTime: number;
-  endTime: number;
 }
 
+type ProctorEvent = { type: 'tab_switch' | 'copy_paste' | 'devtools_open' | 'camera_on' | 'camera_blocked'; message: string };
+
+const statusOf = (error: unknown) => (error as { status?: number })?.status;
+const messageOf = (error: unknown, fallback: string) => (error instanceof Error && error.message) || fallback;
+
 export default function LiveExamPage() {
+  const { token } = useParams<{ token: string }>();
+  return <LiveExam key={token} token={token} />;
+}
+
+function LiveExam({ token }: { token: string }) {
   const router = useRouter();
-  const params = useParams();
-  const token = params.token as string;
 
   const [examSession, setExamSession] = useState<ExamSession | null>(null);
   const [examState, setExamState] = useState<ExamState>({
@@ -88,261 +62,207 @@ export default function LiveExamPage() {
     timeRemaining: 0,
     violations: 0,
     isSubmitted: false,
-    isAutoSubmitted: false,
-    startTime: 0,
-    endTime: 0
+    isAutoSubmitted: false
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState('');
+  const [saveMessage, setSaveMessage] = useState('');
   const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
   const [showViolationWarning, setShowViolationWarning] = useState(false);
   const [violationMessage, setViolationMessage] = useState('');
+  const [cameraError, setCameraError] = useState('');
   const [connectionStatus, setConnectionStatus] = useState<'connected' | 'connecting' | 'disconnected'>('connecting');
-  const [lastSaved, setLastSaved] = useState<Date | null>(null);
 
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
-  const autoSaveRef = useRef<NodeJS.Timeout | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const proctoringEventsRef = useRef<Array<any>>([]);
+  // Timers and browser events outlive a render, so they read the current exam from here.
+  const latest = useRef(examState);
+  latest.current = examState;
+  const deadline = useRef(0);
+  const savedDraft = useRef('');
+  const saving = useRef<Promise<void> | null>(null);
+  const closed = useRef(false);
+  const submitting = useRef(false);
+  const retryAt = useRef(0);
+  const events = useRef<ProctorEvent[]>([]);
+  const sendingEvents = useRef(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const stream = useRef<MediaStream | null>(null);
 
-  // Load exam session
+  const attemptId = examSession?.attemptId;
+
+  const draft = () => ({
+    answers: latest.current.answers,
+    markedForReview: latest.current.markedForReview,
+    currentQuestionIndex: latest.current.currentQuestionIndex
+  });
+
   useEffect(() => {
-    loadExamSession();
-    return () => {
-      cleanup();
-    };
+    let active = true;
+    lmsApi.startExamSession(token).then(({ data }: { data: ExamSession }) => {
+      if (!active) return;
+      // The server decides when the exam ends; reloading the page does not add time.
+      deadline.current = performance.now() + data.timeRemaining * 1000;
+      savedDraft.current = JSON.stringify({ answers: data.answers, markedForReview: data.markedForReview, currentQuestionIndex: data.currentQuestionIndex });
+      setExamSession(data);
+      setConnectionStatus('connected');
+      setExamState(prev => ({
+        ...prev,
+        answers: data.answers,
+        markedForReview: data.markedForReview,
+        currentQuestionIndex: data.currentQuestionIndex,
+        timeRemaining: data.timeRemaining,
+        violations: data.violations
+      }));
+    }).catch((e: unknown) => {
+      if (active) setError(messageOf(e, 'Failed to load exam'));
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
   }, [token]);
 
-  const loadExamSession = async () => {
-    if (!token) {
-      setError('Invalid exam token');
-      setLoading(false);
-      return;
-    }
+  const leave = useCallback(() => {
+    closed.current = true;
+    router.replace(`/student/exam/result/${attemptId}`);
+  }, [attemptId, router]);
 
-    try {
-      const res = await lmsApi.startExamSession(token);
-      if (res.success && res.data) {
-        const session = res.data;
-        setExamSession(session);
-        setExamState(prev => ({
-          ...prev,
-          timeRemaining: session.duration * 60,
-          startTime: Date.now(),
-          endTime: Date.now() + session.duration * 60 * 1000
-        }));
-        initializeProctoring();
-        startTimer();
-        startAutoSave();
-        connectWebSocket();
-      } else {
-        setError(res.error || 'Failed to load exam session');
-      }
-    } catch (e: any) {
-      setError(e.message || 'Failed to load exam');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const initializeProctoring = () => {
-    if (!examSession?.proctoring.enabled) return;
-    // QuizEngine is initialized via props, proctoring is handled internally
-    // The handleViolation and handleAutoSubmit callbacks are passed via props
-  };
-
-  const handleViolation = useCallback((violation: any) => {
-    const newViolations = examState.violations + 1;
-    setExamState(prev => ({ ...prev, violations: newViolations }));
-
-    // Log to proctoring events
-    proctoringEventsRef.current.push({
-      type: 'violation',
-      violationType: violation.type,
-      message: violation.message,
-      timestamp: new Date().toISOString(),
-      questionIndex: examState.currentQuestionIndex
-    });
-
-    // Send to server
-    sendProctoringEvent({
-      type: 'violation',
-      violationType: violation.type,
-      message: violation.message,
-      questionIndex: examState.currentQuestionIndex
-    });
-
-    // Show warning
-    setViolationMessage(violation.message);
-    setShowViolationWarning(true);
-
-    // Auto-submit if max violations reached
-    if (newViolations >= (examSession?.proctoring.maxViolations || 3)) {
-      handleAutoSubmit();
-    }
-  }, [examState.violations, examState.currentQuestionIndex, examSession?.proctoring.maxViolations]);
-
-  const handleAutoSubmit = useCallback(() => {
-    setExamState(prev => ({ ...prev, isAutoSubmitted: true, isSubmitted: true }));
-    submitExam(true);
-  }, []);
-
-  const connectWebSocket = () => {
-    const wsUrl = `${process.env.NEXT_PUBLIC_WS_URL || 'ws://localhost:3001'}/proctoring/${token}`;
-    wsRef.current = new WebSocket(wsUrl);
-
-    wsRef.current.onopen = () => {
+  const save = useCallback((): Promise<void> => {
+    if (!attemptId || closed.current) return Promise.resolve();
+    if (saving.current) return saving.current;
+    const body = draft();
+    const key = JSON.stringify(body);
+    if (key === savedDraft.current) return Promise.resolve();
+    saving.current = lmsApi.saveExamAnswers(attemptId, body).then(() => {
+      savedDraft.current = key;
+      setSaveMessage(`Saved ${new Date().toLocaleTimeString()}`);
       setConnectionStatus('connected');
-      // Send initial heartbeat
-      wsRef.current?.send(JSON.stringify({ type: 'heartbeat', timestamp: Date.now() }));
-    };
-
-    wsRef.current.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        handleWebSocketMessage(data);
-      } catch (e) {
-        console.error('WS message parse error:', e);
+    }).catch((e: unknown) => {
+      // The exam was submitted or ended elsewhere: the result page says what happened.
+      if (statusOf(e) === 409 || statusOf(e) === 403) leave();
+      else {
+        setSaveMessage('Not saved yet. Trying again…');
+        setConnectionStatus('disconnected');
       }
-    };
+    }).finally(() => { saving.current = null; });
+    return saving.current;
+  }, [attemptId, leave]);
 
-    wsRef.current.onclose = () => {
-      setConnectionStatus('disconnected');
-      // Attempt reconnect after 5 seconds
-      setTimeout(connectWebSocket, 5000);
-    };
-
-    wsRef.current.onerror = () => {
-      setConnectionStatus('disconnected');
-    };
-
-    // Heartbeat every 30 seconds
-    setInterval(() => {
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'heartbeat', timestamp: Date.now() }));
-      }
-    }, 30000);
-  };
-
-  const handleWebSocketMessage = (data: any) => {
-    switch (data.type) {
-      case 'time_sync':
-        // Server time sync
-        break;
-      case 'force_submit':
-        // Admin forced submit
-        handleAutoSubmit();
-        break;
-      case 'warning':
-        // Proctoring warning from server
-        setViolationMessage(data.message);
-        setShowViolationWarning(true);
-        break;
-      case 'exam_pause':
-        // Pause exam (rare)
-        break;
-      case 'exam_resume':
-        // Resume exam
-        break;
+  const submitExam = useCallback(async (autoSubmitted = false) => {
+    if (!attemptId || submitting.current || closed.current) return;
+    submitting.current = true;
+    setSubmitError('');
+    setShowSubmitConfirm(false);
+    setExamState(prev => ({ ...prev, isSubmitted: true, isAutoSubmitted: autoSubmitted }));
+    try {
+      await saving.current;
+      if (closed.current) return;
+      await lmsApi.submitExam(attemptId, draft());
+      leave();
+    } catch (e: unknown) {
+      retryAt.current = performance.now() + 5000;
+      setSubmitError(messageOf(e, 'Failed to submit exam'));
+      setExamState(prev => ({ ...prev, isSubmitted: false, isAutoSubmitted: false }));
+    } finally {
+      submitting.current = false;
     }
-  };
+  }, [attemptId, leave]);
 
-  const sendProctoringEvent = (event: any) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
-        ...event,
-        attemptId: examSession?.attemptId,
-        timestamp: Date.now()
-      }));
-    }
-  };
+  const sendEvents = useCallback(async () => {
+    if (!attemptId || sendingEvents.current || closed.current || !events.current.length) return;
+    sendingEvents.current = true;
+    const batch = events.current.slice(0, 50);
+    try {
+      await save();
+      const { data } = await lmsApi.submitProctoringEvents(attemptId, batch);
+      events.current = events.current.slice(batch.length);
+      setExamState(prev => ({ ...prev, violations: data.violations, isAutoSubmitted: data.closed || prev.isAutoSubmitted }));
+      if (data.closed) { closed.current = true; setTimeout(leave, 3000); }
+    } catch { /* kept in the queue and sent again with the next save */ }
+    finally { sendingEvents.current = false; }
+  }, [attemptId, leave, save]);
 
-  const startTimer = () => {
-    timerRef.current = setInterval(() => {
-      setExamState(prev => {
-        const newTime = prev.timeRemaining - 1;
-        if (newTime <= 0) {
-          // Time's up - auto submit
-          if (timerRef.current) clearInterval(timerRef.current);
-          handleAutoSubmit();
-          return { ...prev, timeRemaining: 0 };
-        }
-        return { ...prev, timeRemaining: newTime };
-      });
+  // Countdown and autosave
+  useEffect(() => {
+    if (!attemptId) return;
+    const clock = setInterval(() => {
+      const timeRemaining = Math.max(0, Math.ceil((deadline.current - performance.now()) / 1000));
+      setExamState(prev => prev.timeRemaining === timeRemaining ? prev : { ...prev, timeRemaining });
+      if (!timeRemaining && performance.now() >= retryAt.current) void submitExam(true);
     }, 1000);
-  };
+    const autosave = setInterval(() => { void save(); void sendEvents(); }, 10000);
+    return () => { clearInterval(clock); clearInterval(autosave); };
+  }, [attemptId, save, sendEvents, submitExam]);
 
-  const startAutoSave = () => {
-    autoSaveRef.current = setInterval(() => {
-      saveAnswers();
-    }, 10000); // Auto-save every 10 seconds
-  };
+  // Proctoring
+  const proctored = Boolean(examSession?.proctoring.enabled);
+  useEffect(() => {
+    if (!attemptId || !proctored) return;
+    const violation = (type: ProctorEvent['type'], message: string) => {
+      if (closed.current || submitting.current) return;
+      events.current.push({ type, message });
+      setViolationMessage(message);
+      setShowViolationWarning(true);
+      void sendEvents();
+    };
+    const visibility = () => { if (document.hidden) violation('tab_switch', 'You left the exam tab or window.'); };
+    const clipboard = (event: ClipboardEvent) => { event.preventDefault(); violation('copy_paste', 'Copy and paste are not allowed during the exam.'); };
+    const menu = (event: MouseEvent) => event.preventDefault();
+    const keys = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      const modifier = event.ctrlKey || event.metaKey;
+      if (key === 'f12' || (modifier && (event.shiftKey || event.altKey) && ['i', 'j', 'c'].includes(key)) || (modifier && key === 'u')) {
+        event.preventDefault();
+        violation('devtools_open', 'Developer tools are not allowed during the exam.');
+      }
+    };
+    document.addEventListener('visibilitychange', visibility);
+    document.addEventListener('copy', clipboard);
+    document.addEventListener('cut', clipboard);
+    document.addEventListener('paste', clipboard);
+    document.addEventListener('contextmenu', menu);
+    document.addEventListener('keydown', keys);
+    return () => {
+      document.removeEventListener('visibilitychange', visibility);
+      document.removeEventListener('copy', clipboard);
+      document.removeEventListener('cut', clipboard);
+      document.removeEventListener('paste', clipboard);
+      document.removeEventListener('contextmenu', menu);
+      document.removeEventListener('keydown', keys);
+    };
+  }, [attemptId, proctored, sendEvents]);
 
-  const saveAnswers = async () => {
-    if (!examSession || examState.isSubmitted) return;
-
-    try {
-      await lmsApi.saveExamAnswers(examSession.attemptId, {
-        answers: examState.answers,
-        markedForReview: examState.markedForReview,
-        currentQuestionIndex: examState.currentQuestionIndex,
-        timeRemaining: examState.timeRemaining,
-        violations: examState.violations
-      });
-      setLastSaved(new Date());
-    } catch (e) {
-      console.error('Auto-save failed:', e);
-    }
-  };
-
-  const submitExam = async (autoSubmitted = false) => {
-    if (examState.isSubmitted && !autoSubmitted) return;
-
-    setExamState(prev => ({ ...prev, isSubmitted: true }));
-    if (timerRef.current) clearInterval(timerRef.current);
-    if (autoSaveRef.current) clearInterval(autoSaveRef.current);
-
-    // Final save
-    await saveAnswers();
-
-    // Send final proctoring events
-    if (proctoringEventsRef.current.length > 0) {
+  // Camera preview. The picture stays in this browser; the invigilator only sees whether the camera is on.
+  const needsCamera = Boolean(examSession?.proctoring.forceCamera);
+  useEffect(() => {
+    if (!attemptId || !needsCamera) return;
+    let active = true;
+    const report = (type: 'camera_on' | 'camera_blocked', message: string) => {
+      events.current.push({ type, message });
+      setCameraError(type === 'camera_on' ? '' : message);
+      void sendEvents();
+    };
+    (async () => {
       try {
-        await lmsApi.submitProctoringEvents(examSession!.attemptId, proctoringEventsRef.current);
-      } catch (e) {
-        console.error('Failed to submit proctoring events:', e);
+        const media = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+        if (!active) { media.getTracks().forEach(track => track.stop()); return; }
+        stream.current = media;
+        if (videoRef.current) videoRef.current.srcObject = media;
+        media.getVideoTracks()[0]?.addEventListener('ended', () => { if (active) report('camera_blocked', 'The camera was turned off.'); });
+        report('camera_on', 'Camera is on.');
+      } catch {
+        if (active) report('camera_blocked', 'The camera is not available.');
       }
-    }
-
-    // Submit exam
-    try {
-      const res = await lmsApi.submitExam(examSession!.attemptId, {
-        answers: examState.answers,
-        timeTaken: Math.floor((Date.now() - examState.startTime) / 1000),
-        violations: examState.violations,
-        autoSubmitted
-      });
-
-      if (res.success) {
-        router.push(`/student/exam/result/${examSession!.attemptId}`);
-      } else {
-        setError(res.error || 'Failed to submit exam');
-        setExamState(prev => ({ ...prev, isSubmitted: false }));
-      }
-    } catch (e: any) {
-      setError(e.message || 'Failed to submit exam');
-      setExamState(prev => ({ ...prev, isSubmitted: false }));
-    }
-  };
-
-  const cleanup = () => {
-    if (timerRef.current) clearInterval(timerRef.current);
-    if (autoSaveRef.current) clearInterval(autoSaveRef.current);
-    if (wsRef.current) wsRef.current.close();
-  };
+    })();
+    return () => {
+      active = false;
+      stream.current?.getTracks().forEach(track => track.stop());
+      stream.current = null;
+    };
+  }, [attemptId, needsCamera, sendEvents]);
 
   // Handle answer change
   const handleAnswerChange = useCallback((questionId: string, answerIds: string[]) => {
+    if (submitting.current || closed.current) return;
     setExamState(prev => ({
       ...prev,
       answers: { ...prev.answers, [questionId]: answerIds }
@@ -406,12 +326,14 @@ export default function LiveExamPage() {
           <div className="text-6xl mb-4">⚠️</div>
           <h2 className="text-xl font-bold text-rose-700 mb-2">Error</h2>
           <p className="text-black text-sm mb-6">{error}</p>
-          <button
-            onClick={() => router.push('/student/dashboard')}
-            className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
-          >
-            Back to Dashboard
-          </button>
+          <div className="flex justify-center gap-3">
+            <Link href="/student/exam/results" className="px-5 py-2.5 rounded-xl border border-black/20 text-black text-xs font-semibold">
+              My Results
+            </Link>
+            <Link href="/student/dashboard" className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">
+              Back to Dashboard
+            </Link>
+          </div>
         </div>
       </div>
     );
@@ -547,6 +469,14 @@ export default function LiveExamPage() {
         </div>
       </header>
 
+      {(submitError || cameraError || saveMessage) && (
+        <div role="status" className="px-4 py-2 text-xs border-b border-black/10 flex flex-wrap gap-x-6 gap-y-1">
+          {submitError && <span className="font-semibold text-rose-700">Not submitted: {submitError} Please try again.</span>}
+          {cameraError && <span className="text-amber-700">{cameraError}</span>}
+          {saveMessage && <span className="text-black/60">{saveMessage}</span>}
+        </div>
+      )}
+
       {/* Main Exam Area */}
       <main className="flex-1 overflow-hidden flex">
         {/* Left: Question Panel */}
@@ -660,7 +590,7 @@ export default function LiveExamPage() {
                       type="number"
                       step="any"
                       value={examState.answers[currentQuestion.id]?.[0] || ''}
-                      onChange={(e) => handleAnswerChange(currentQuestion.id, [e.target.value])}
+                      onChange={(e) => handleAnswerChange(currentQuestion.id, e.target.value ? [e.target.value] : [])}
                       className="w-full max-w-xs px-4 py-3 rounded-lg border border-black/30 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 text-lg font-mono"
                       placeholder="Enter your answer"
                     />
@@ -695,6 +625,9 @@ export default function LiveExamPage() {
 
         {/* Right: Section Navigator (Desktop only) */}
         <aside className="hidden lg:block w-1/4 border-l border-black/20 p-4 overflow-y-auto bg-white">
+          {examSession.proctoring.forceCamera && (
+            <video ref={videoRef} muted autoPlay playsInline aria-label="Your camera preview" className="mb-4 aspect-video w-full rounded-xl bg-black/10" />
+          )}
           <h3 className="text-sm font-bold text-black/70 uppercase tracking-wider mb-4 px-2">Section Navigator</h3>
           <div className="space-y-3">
             {examSession.sections.map((section) => (
@@ -762,35 +695,8 @@ export default function LiveExamPage() {
         </aside>
       </main>
 
-      {/* QuizEngine for Proctoring (invisible) */}
-      <QuizEngine
-        quizId={examSession.quizId}
-        quizTitle={examSession.examTitle}
-        durationMinutes={examSession.duration}
-        questions={examSession.questions.map(q => ({
-          ...q,
-          quizId: q.quizId || examSession.quizId,
-          type: q.questionType,
-          options: q.options?.map(opt => opt.optionText) || [],
-          orderIndex: q.questionNumber
-        }))}
-        onSubmit={async () => {}}
-        examId={examSession.examId}
-        attemptId={examSession.attemptId}
-        config={{
-          faceDetection: examSession.proctoring.faceDetection,
-          tabSwitchDetection: examSession.proctoring.tabSwitchDetection,
-          devToolsDetection: examSession.proctoring.devToolsDetection,
-          copyPastePrevention: examSession.proctoring.copyPastePrevention,
-          maxViolations: examSession.proctoring.maxViolations,
-          forceCamera: examSession.proctoring.forceCamera
-        }}
-        onViolation={handleViolation}
-        onAutoSubmit={handleAutoSubmit}
-      />
-
       {/* Violation Warning Modal */}
-      {showViolationWarning && (
+      {showViolationWarning && !examState.isAutoSubmitted && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="bg-white rounded-2xl p-6 max-w-md w-full text-center shadow-2xl border border-rose-200">
             <div className="w-16 h-16 mx-auto mb-4 bg-rose-100 rounded-full flex items-center justify-center">
@@ -802,7 +708,7 @@ export default function LiveExamPage() {
               Violations: {examState.violations} / {examSession.proctoring.maxViolations}
             </p>
             <p className="text-xs text-black/50 mb-6">
-              {examSession.proctoring.maxViolations - examState.violations} more violation{examSession.proctoring.maxViolations - examState.violations > 1 ? 's' : ''} will auto-submit your exam.
+              Your exam is submitted automatically at {examSession.proctoring.maxViolations} violations.
             </p>
             <button
               onClick={() => setShowViolationWarning(false)}
@@ -871,7 +777,7 @@ export default function LiveExamPage() {
             </div>
             <h3 className="text-xl font-bold text-black mb-2">Exam Auto-Submitted</h3>
             <p className="text-black/60 mb-6">
-              {examState.violations >= (examSession.proctoring.maxViolations || 3)
+              {examState.violations >= examSession.proctoring.maxViolations
                 ? `Maximum proctoring violations (${examSession.proctoring.maxViolations}) reached.`
                 : 'Time expired.'}
             </p>
@@ -881,14 +787,4 @@ export default function LiveExamPage() {
       )}
     </div>
   );
-}
-
-// Extend API types
-declare module '@/services/api' {
-  interface LmsApi {
-    startExamSession: (token: string) => Promise<any>;
-    saveExamAnswers: (attemptId: string, data: any) => Promise<any>;
-    submitExam: (attemptId: string, data: any) => Promise<any>;
-    submitProctoringEvents: (attemptId: string, events: any[]) => Promise<any>;
-  }
 }

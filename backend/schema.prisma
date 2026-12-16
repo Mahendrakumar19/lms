@@ -17,6 +17,7 @@ model organizations {
   courses     courses[]
   enrollments enrollments[]
   payments    payments[]
+  certificates certificates[]
 }
 
 model users {
@@ -26,6 +27,7 @@ model users {
   mobile                 String?                  @db.VarChar(20)
   passwordHash           String                   @db.VarChar(255) @map("password_hash")
   role                   String                   @default("student") @db.VarChar(20)
+  employeeId             String?                  @db.VarChar(50) @map("employee_id")
   avatarUrl              String?                  @db.VarChar(500) @map("avatar_url")
   state                  String?                  @db.VarChar(100)
   district               String?                  @db.VarChar(100)
@@ -38,6 +40,7 @@ model users {
   organizationId         String?                  @default("default-org") @db.VarChar(64) @map("organization_id")
   organization           organizations?           @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   assignment_submissions assignment_submissions[]
+  certificates           certificates[]
   course_progress        course_progress[]
   enrollments            enrollments[]
   payments               payments[]
@@ -87,6 +90,7 @@ model courses {
   organization    organizations?    @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   enrollments     enrollments[]
   assignments     assignments[]
+  certificates    certificates[]
   quizzes         quizzes[]
   sections        sections[]
   payments        payments[]
@@ -195,6 +199,7 @@ model questions {
   correctAnswer String      @db.VarChar(10) @map("correct_answer")
   explanation   String?
   marks         Int         @default(1)
+  negativeMarks Decimal     @default(0) @db.Decimal(6, 2) @map("negative_marks")
   orderIndex    Int         @default(0) @map("order_index")
   difficulty    String?     @db.VarChar(10) @map("difficulty")
   tags          String?
@@ -267,6 +272,20 @@ model payments {
   @@index([organizationId])
 }
 
+model certificates {
+  id             String        @id @db.Uuid
+  userId         String        @db.VarChar(36) @map("user_id")
+  courseId       String        @db.VarChar(100) @map("course_id")
+  organizationId String        @db.VarChar(64) @map("organization_id")
+  issuedAt       DateTime      @default(now()) @map("issued_at")
+  revokedAt      DateTime?     @map("revoked_at")
+  user           users         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course         courses       @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  organization   organizations @relation(fields: [organizationId], references: [id])
+
+  @@unique([organizationId, userId, courseId])
+}
+
 model faculty {
   @@map("faculty")
   id           String   @id @db.VarChar(100)
@@ -279,4 +298,7 @@ model faculty {
   isActive     Boolean  @default(true) @map("is_active")
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
+  organizationId String? @default("default-org") @db.VarChar(64) @map("organization_id")
+
+  @@index([organizationId])
 }

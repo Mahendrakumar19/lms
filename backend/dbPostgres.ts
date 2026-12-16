@@ -7,6 +7,8 @@ import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import fs from 'fs';
 import path from 'path';
+import type { PoolClient } from 'pg';
+import { snapshotLivePapers } from './services/liveExam';
 
 // ============================================
 // INITIALIZATION
@@ -56,39 +58,28 @@ export async function initializeDatabase(): Promise<void> {
       await execute('ALTER TABLE faculty ADD COLUMN IF NOT EXISTS organization_id VARCHAR(64) DEFAULT \'default-org\'');
 
       // Backfill NULL or orphaned organization_id values safely
-      for (const tbl of ['users', 'courses', 'enrollments', 'payments']) {
+      for (const tbl of ['users', 'courses', 'enrollments', 'payments', 'faculty']) {
         await execute(`UPDATE ${tbl} SET organization_id = 'default-org' WHERE organization_id IS NULL OR organization_id NOT IN (SELECT id FROM organizations)`);
         await execute(`CREATE INDEX IF NOT EXISTS idx_${tbl}_organization_id ON ${tbl}(organization_id)`);
         await execute(`DO $$ BEGIN ALTER TABLE ${tbl} ADD CONSTRAINT fk_${tbl}_organization FOREIGN KEY (organization_id) REFERENCES organizations(id); EXCEPTION WHEN duplicate_object THEN NULL; END $$;`);
       }
-    } catch {}
+    } catch (schemaErr: any) {
+      console.error('[DB] Organization columns could not be ensured:', schemaErr?.message || schemaErr);
+    }
 
-    // Ensure online_exam_sessions exists
-    try {
-      await execute(`
-        CREATE TABLE IF NOT EXISTS online_exam_sessions (
-          id VARCHAR(64) PRIMARY KEY,
-          exam_id VARCHAR(64),
-          user_id VARCHAR(64),
-          attempt_id VARCHAR(64),
-          device_fingerprint VARCHAR(255),
-          ip_address VARCHAR(64),
-          user_agent TEXT,
-          status VARCHAR(40) DEFAULT 'active',
-          started_at TIMESTAMPTZ DEFAULT NOW(),
-          ended_at TIMESTAMPTZ,
-          created_at TIMESTAMPTZ DEFAULT NOW()
-        )
-      `);
-    } catch {}
-
-    // Auto-run SQL migrations for tables not in schema.prisma (audit_logs, online_exam_sessions, etc.)
+    // Auto-run SQL migrations for tables not in schema.prisma (audit_logs, online_exam_sessions, etc.).
+    // They run on every start, so each file must be safe to repeat.
     const migrationFiles = [
       '002_btech_admission_system.sql',
       '003_system_control.sql',
       '004_exam_security_fixed2.sql',
       '005_proctoring_session_fixes.sql',
       '006_invigilator_assignments.sql',
+      '007_exam_runtime_tables.sql',
+      '008_certificates.sql',
+      '009_scheduled_quiz_attempts.sql',
+      '010_live_exam_runtime.sql',
+      '011_live_classes.sql',
     ];
     for (const file of migrationFiles) {
       try {
@@ -98,8 +89,11 @@ export async function initializeDatabase(): Promise<void> {
         if (targetPath) {
           const sql = fs.readFileSync(targetPath, 'utf-8');
           await pool.query(sql);
+        } else if (file === '010_live_exam_runtime.sql') {
+          throw new Error('Live exam migration is missing from this release.');
         }
       } catch (migErr: any) {
+        if (file === '010_live_exam_runtime.sql') throw migErr;
         console.warn(`[DB] Migration ${file} note:`, migErr?.message || migErr);
       }
     }
@@ -173,7 +167,7 @@ export const authDB = {
   async createUser(data: {
     fullName: string; email: string; mobile: string;
     passwordHash: string; role: string; targetExam: string;
-    isEmailVerified: boolean; isActive: boolean;
+    isEmailVerified: boolean; isActive: boolean; organizationId?: string;
   }): Promise<any> {
     const id = uuidv4();
     const now = new Date().toISOString();
@@ -190,10 +184,10 @@ export const authDB = {
     };
 
     await execute(
-      `INSERT INTO "users" ("id", "full_name", "email", "mobile", "password_hash", "role", "target_exam", "is_email_verified", "is_active", "created_at", "updated_at")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      `INSERT INTO "users" ("id", "full_name", "email", "mobile", "password_hash", "role", "target_exam", "is_email_verified", "is_active", "created_at", "updated_at", "organization_id")
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       [id, data.fullName, data.email.toLowerCase(), data.mobile, data.passwordHash, data.role,
-       data.targetExam, data.isEmailVerified, data.isActive, now, now]
+       data.targetExam, data.isEmailVerified, data.isActive, now, now, data.organizationId || 'default-org']
     );
 
     return user;
@@ -254,12 +248,18 @@ export const authDB = {
     return result.rowCount > 0;
   },
 
+  // Separate from updateProfile so that no profile form can ever carry a role change.
+  async updateUserRole(id: string, role: string): Promise<boolean> {
+    const result = await execute('UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2', [role, id]);
+    return result.rowCount > 0;
+  },
+
   async deleteUser(id: string): Promise<boolean> {
     const result = await execute('DELETE FROM users WHERE id = $1', [id]);
     return result.rowCount > 0;
   },
 
-  async getAllUsers(): Promise<any[]> {
+  async getAllUsers(organizationId: string): Promise<any[]> {
     return query(`
       SELECT
         id, full_name as "fullName", email, mobile, role,
@@ -268,8 +268,9 @@ export const authDB = {
         target_exam as "targetExam", created_at as "createdAt", updated_at as "updatedAt",
         last_login_at as "lastLoginAt"
       FROM users
+      WHERE COALESCE(organization_id, 'default-org') = $1
       ORDER BY created_at DESC
-    `);
+    `, [organizationId]);
   },
 
   async getUserById(id: string): Promise<any | null> {
@@ -412,27 +413,31 @@ const PAYMENT_COLUMNS = `
   p.amount, p.currency, p.status, p.method, p.email, p.contact, p.fee, p.tax,
   p.error_code, p.error_description, p.organization_id, p.created_at, p.updated_at`;
 
+// SQL condition: the exam (course) in `column` belongs to the organization in parameter $index.
+const examInOrg = (column: string, index: number) =>
+  ` AND ${column} IN (SELECT id FROM courses WHERE COALESCE(organization_id, 'default-org') = $${index})`;
+const formInOrg = (column: string, index: number) =>
+  ` AND ${column} IN (SELECT id FROM admission_forms WHERE TRUE${examInOrg('exam_id', index)})`;
+
 export const lmsDB: any = {
   // COURSES
-  async getCourses(includeUnpublished = false): Promise<any[]> {
-    const sql = includeUnpublished
-      ? `SELECT
+  // Without an organization this is the public catalogue: published courses only.
+  async getCourses(includeUnpublished = false, organizationId?: string): Promise<any[]> {
+    if (includeUnpublished && !organizationId) throw new Error('organizationId is required to list unpublished courses');
+    return query(
+      `SELECT
           c.id, c.title, c.description, c.type, c.slug, c.duration, c.fee, c.price,
           c.discounted_price as "discountedPrice", c.thumbnail_url as "thumbnailUrl",
           c.badge, c.is_published as "isPublished", c.organization_id as "organizationId",
           c.instructor_id as "instructorId", c.created_at as "createdAt",
           c.updated_at as "updatedAt",
           COALESCE((SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id AND e.status = 'ACTIVE'), 0)::int as enrollments
-        FROM courses c ORDER BY c.created_at DESC`
-      : `SELECT
-          c.id, c.title, c.description, c.type, c.slug, c.duration, c.fee, c.price,
-          c.discounted_price as "discountedPrice", c.thumbnail_url as "thumbnailUrl",
-          c.badge, c.is_published as "isPublished", c.organization_id as "organizationId",
-          c.instructor_id as "instructorId", c.created_at as "createdAt",
-          c.updated_at as "updatedAt",
-          COALESCE((SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id AND e.status = 'ACTIVE'), 0)::int as enrollments
-        FROM courses c WHERE c.is_published = true ORDER BY c.created_at DESC`;
-    return query(sql);
+        FROM courses c
+        WHERE ($1::boolean OR c.is_published = true)
+          AND ($2::text IS NULL OR COALESCE(c.organization_id, 'default-org') = $2)
+        ORDER BY c.created_at DESC`,
+      [includeUnpublished, organizationId || null]
+    );
   },
 
   async getCourseById(id: string): Promise<any | null> {
@@ -443,15 +448,7 @@ export const lmsDB: any = {
       instructor_id as "instructorId", created_at as "createdAt",
       updated_at as "updatedAt"
     `;
-    // Check if id is a valid UUID format before querying
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-    if (uuidRegex.test(id)) {
-      const course = await queryOne(`SELECT ${cols} FROM courses WHERE id = $1 LIMIT 1`, [id]);
-      if (course) return course;
-    }
-    // Fall back to slug lookup
-    return queryOne(`SELECT ${cols} FROM courses WHERE slug = $1 LIMIT 1`, [id]);
+    return queryOne(`SELECT ${cols} FROM courses WHERE id::text = $1 OR slug = $1 ORDER BY (id::text = $1) DESC LIMIT 1`, [id]);
   },
 
   async createCourse(data: any): Promise<any> {
@@ -633,6 +630,33 @@ export const lmsDB: any = {
     await execute('DELETE FROM lessons WHERE id = $1', [id]);
   },
 
+  async reorderCurriculum(courseId: string, organizationId: string, ids: string[], sectionId?: string): Promise<boolean> {
+    return withTransaction(async client => {
+      const course = await client.query(
+        `SELECT id FROM courses WHERE id = $1 AND COALESCE(organization_id, 'default-org') = $2 FOR UPDATE`,
+        [courseId, organizationId]
+      );
+      if (!course.rowCount) return false;
+      if (sectionId) {
+        const section = await client.query('SELECT id FROM sections WHERE id = $1 AND course_id = $2 FOR UPDATE', [sectionId, courseId]);
+        if (!section.rowCount) return false;
+      }
+      const table = sectionId ? 'lessons' : 'sections';
+      const values = sectionId ? [courseId, sectionId] : [courseId];
+      const scope = sectionId ? 'course_id = $1 AND section_id = $2' : 'course_id = $1';
+      const existing = await client.query(`SELECT id FROM ${table} WHERE ${scope} FOR UPDATE`, values);
+      const available = new Set(existing.rows.map(row => row.id));
+      if (available.size !== ids.length || new Set(ids).size !== ids.length || ids.some(id => !available.has(id))) return false;
+      await client.query(
+        `UPDATE ${table} SET order_index = ordered.position::int, updated_at = NOW()
+         FROM unnest($${values.length + 1}::text[]) WITH ORDINALITY AS ordered(id, position)
+         WHERE ${table}.id = ordered.id AND ${scope}`,
+        [...values, ids]
+      );
+      return true;
+    });
+  },
+
   // ENROLLMENTS
   // organizationId must always come from the authenticated server-side context.
   async isEnrolled(userId: string, courseId: string): Promise<boolean> {
@@ -641,6 +665,7 @@ export const lmsDB: any = {
        JOIN users u ON u.id = e.user_id
        JOIN courses c ON c.id = e.course_id
        WHERE e.user_id = $1 AND e.course_id = $2 AND e.status = 'ACTIVE'
+         AND COALESCE(e.organization_id, 'default-org') = COALESCE(c.organization_id, 'default-org')
          AND COALESCE(u.organization_id, 'default-org') = COALESCE(c.organization_id, 'default-org')
        LIMIT 1`,
       [userId, courseId]
@@ -668,9 +693,18 @@ export const lmsDB: any = {
   },
 
   async deleteEnrollment(userId: string, courseId: string, organizationId: string): Promise<boolean> {
+    return this.updateEnrollmentStatus(userId, courseId, organizationId, 'CANCELLED');
+  },
+
+  async updateEnrollmentStatus(userId: string, courseId: string, organizationId: string, status: 'ACTIVE' | 'CANCELLED'): Promise<boolean> {
     const result = await execute(
-      `DELETE FROM enrollments WHERE user_id = $1 AND course_id = $2 AND COALESCE(organization_id, 'default-org') = $3`,
-      [userId, courseId, organizationId]
+      `UPDATE enrollments e SET status = $4, updated_at = NOW()
+       FROM users u, courses c
+       WHERE e.user_id = $1 AND e.course_id = $2 AND u.id = e.user_id AND c.id = e.course_id
+         AND COALESCE(e.organization_id, 'default-org') = $3
+         AND COALESCE(u.organization_id, 'default-org') = $3
+         AND COALESCE(c.organization_id, 'default-org') = $3`,
+      [userId, courseId, organizationId, status]
     );
     return (result.rowCount || 0) > 0;
   },
@@ -700,9 +734,10 @@ export const lmsDB: any = {
 
   async getEnrollments(organizationId: string, limit = 100, offset = 0): Promise<any[]> {
     return query(`
-      SELECT * FROM enrollments
-      WHERE status = 'ACTIVE' AND COALESCE(organization_id, 'default-org') = $1
-      ORDER BY enrolled_at DESC
+      SELECT e.* FROM enrollments e JOIN users u ON u.id = e.user_id JOIN courses c ON c.id = e.course_id
+      WHERE COALESCE(e.organization_id, 'default-org') = $1
+        AND COALESCE(u.organization_id, 'default-org') = $1 AND COALESCE(c.organization_id, 'default-org') = $1
+      ORDER BY e.enrolled_at DESC
       LIMIT $2 OFFSET $3
     `, [organizationId, limit, offset]);
   },
@@ -748,13 +783,15 @@ export const lmsDB: any = {
   },
 
   // QUIZZES
-  async getQuizzesByCourseId(courseId: string): Promise<any[]> {
-    return query('SELECT * FROM quizzes WHERE course_id = $1 ORDER BY sequence_number ASC', [courseId]);
+  async getQuizzesByCourseId(courseId: string, excludeLive = false): Promise<any[]> {
+    if (!excludeLive) return query('SELECT * FROM quizzes WHERE course_id = $1 ORDER BY sequence_number ASC', [courseId]);
+    return query(`SELECT q.* FROM quizzes q WHERE q.course_id = $1
+      AND NOT EXISTS (SELECT 1 FROM live_exam_papers p WHERE p.quiz_id = q.id) ORDER BY q.sequence_number ASC`, [courseId]);
   },
 
   async createQuiz(data: any): Promise<any> {
     const now = new Date().toISOString();
-    const quiz = { id: data.id || uuidv4(), ...data, createdAt: now, updatedAt: now };
+    const quiz = { ...data, id: data.id || uuidv4(), createdAt: now, updatedAt: now };
 
     await execute(
       `INSERT INTO quizzes (id, course_id, title, description, duration, total_marks, passing_marks, sequence_number, is_published, shuffle_questions, shuffle_options, show_results_immediately, created_at, updated_at)
@@ -769,8 +806,10 @@ export const lmsDB: any = {
   async updateQuiz(id: string, data: any): Promise<void> {
     const now = new Date().toISOString();
     await execute(
-      'UPDATE quizzes SET title = $1, description = $2, duration = $3, is_published = $4, updated_at = $5 WHERE id = $6',
-      [data.title, data.description, data.duration, data.isPublished !== false, now, id]
+      `UPDATE quizzes SET title = COALESCE($1, title),
+        description = CASE WHEN $2 THEN $3 ELSE description END,
+        duration = COALESCE($4, duration), is_published = COALESCE($5, is_published), updated_at = $6 WHERE id = $7`,
+      [data.title, data.description !== undefined, data.description, data.duration, data.isPublished, now, id]
     );
   },
 
@@ -783,11 +822,16 @@ export const lmsDB: any = {
     return query('SELECT * FROM questions WHERE quiz_id = $1 ORDER BY order_index ASC', [quizId]);
   },
 
-  async createQuestion(data: any): Promise<any> {
+  async getQuestionById(id: string): Promise<any | null> {
+    return queryOne('SELECT * FROM questions WHERE id = $1 LIMIT 1', [id]);
+  },
+
+  async createQuestion(data: any, client?: PoolClient): Promise<any> {
     const now = new Date().toISOString();
     const question = { id: data.id || uuidv4(), ...data, createdAt: now, updatedAt: now };
 
-    await execute(
+    const run = client ? client.query.bind(client) : execute;
+    await run(
       `INSERT INTO questions (id, quiz_id, question_text, type, options, correct_answer, explanation, marks, order_index, difficulty, tags, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
       [question.id, question.quizId, question.questionText, question.type || 'MCQ',
@@ -795,6 +839,24 @@ export const lmsDB: any = {
        question.marks || 1, question.orderIndex || 0, question.difficulty || null, question.tags || null, now, now]
     );
     return question;
+  },
+
+  async importQuestions(quizId: string, organizationId: string, questions: Array<{
+    questionText: string; options: string[]; correctAnswerIndex: number; explanation?: string; marks?: number;
+  }>): Promise<number> {
+    return withTransaction(async client => {
+      const quiz = await client.query(
+        `SELECT q.id FROM quizzes q JOIN courses c ON c.id = q.course_id
+         WHERE q.id = $1 AND COALESCE(c.organization_id, 'default-org') = $2 FOR UPDATE OF q, c`,
+        [quizId, organizationId]
+      );
+      if (!quiz.rowCount) throw new TenantMismatchError();
+      const { rows: [row] } = await client.query('SELECT COALESCE(MAX(order_index), -1) AS last_index FROM questions WHERE quiz_id = $1', [quizId]);
+      for (const [index, question] of questions.entries()) {
+        await this.createQuestion({ ...question, quizId, correctAnswer: question.correctAnswerIndex, orderIndex: row.last_index + index + 1 }, client);
+      }
+      return questions.length;
+    });
   },
 
   async updateQuestion(id: string, data: any): Promise<boolean> {
@@ -819,8 +881,14 @@ export const lmsDB: any = {
     return this.getAssignmentsByCourseId(testSeriesId);
   },
 
-  async getAllMainsAssignments(): Promise<any[]> {
-    return query('SELECT * FROM assignments WHERE type = \'MAINS\' ORDER BY due_date DESC');
+  async getAllMainsAssignments(organizationId: string): Promise<any[]> {
+    return query(
+      `SELECT a.* FROM assignments a
+       JOIN courses c ON c.id = a.course_id
+       WHERE a.type = 'MAINS' AND COALESCE(c.organization_id, 'default-org') = $1
+       ORDER BY a.due_date DESC`,
+      [organizationId]
+    );
   },
 
   async getAssignmentById(id: string): Promise<any | null> {
@@ -829,10 +897,10 @@ export const lmsDB: any = {
 
   async createAssignment(data: any): Promise<any> {
     const now = new Date().toISOString();
-    const assignment = { id: data.id || uuidv4(), ...data, createdAt: now };
+    const assignment = { ...data, id: data.id || uuidv4(), createdAt: now };
 
     await execute(
-      'INSERT INTO assignments (id, course_id, title, description, type, due_date, max_score, instructions, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)',
+      'INSERT INTO assignments (id, course_id, title, description, type, due_date, max_score, instructions, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)',
       [assignment.id, assignment.courseId, assignment.title, assignment.description || '',
        assignment.type || 'MAINS', assignment.dueDate || null, assignment.maxScore || 100, assignment.instructions || null, now]
     );
@@ -863,7 +931,7 @@ export const lmsDB: any = {
     const sub = { id, userId, assignmentId, submissionUrl, submissionText, status: 'Submitted', submittedAt: now };
 
     await execute(
-      'INSERT INTO assignment_submissions (id, user_id, assignment_id, submission_url, submission_text, status, submitted_at) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+      'INSERT INTO assignment_submissions (id, user_id, assignment_id, submission_url, submission_text, status, submitted_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)',
       [id, userId, assignmentId, submissionUrl, submissionText || null, 'Submitted', now]
     );
     return sub;
@@ -881,14 +949,17 @@ export const lmsDB: any = {
     `, [userId]);
   },
 
-  async getAllMainsSubmissionsForAdmin(): Promise<any[]> {
+  async getAllMainsSubmissionsForAdmin(organizationId: string): Promise<any[]> {
     return query(`
       SELECT s.*, u.full_name, u.email, a.title as test_title
       FROM assignment_submissions s
       JOIN users u ON u.id = s.user_id
       JOIN assignments a ON a.id = s.assignment_id
+      JOIN courses c ON c.id = a.course_id
+      WHERE COALESCE(c.organization_id, 'default-org') = $1
+        AND COALESCE(u.organization_id, 'default-org') = $1
       ORDER BY s.submitted_at DESC
-    `);
+    `, [organizationId]);
   },
 
   async evaluateMainsSubmission(submissionId: string, data: any): Promise<boolean> {
@@ -901,35 +972,47 @@ export const lmsDB: any = {
   },
 
   async getAllStudentQuizAttempts(userId: string): Promise<any[]> {
-    return query('SELECT * FROM quiz_attempts WHERE user_id = $1 ORDER BY completed_at DESC', [userId]);
+    return query(`SELECT qa.* FROM quiz_attempts qa JOIN quizzes q ON q.id = qa.quiz_id
+                  JOIN courses c ON c.id = q.course_id JOIN users u ON u.id = qa.user_id
+                  WHERE qa.user_id = $1 AND COALESCE(u.organization_id, 'default-org') = COALESCE(c.organization_id, 'default-org')
+                  ORDER BY qa.completed_at DESC`, [userId]);
   },
 
-  async getStudentExamResults(userId: string): Promise<any[]> {
+  async getStudentExamResults(userId: string, organizationId: string): Promise<any[]> {
     // Get all completed attempts for the user with quiz and course details
     const attempts = await query(
-      `SELECT qa.*, q.title as quiz_title, c.title as course_title
+      `SELECT qa.*, q.title as quiz_title, q.show_results_immediately, c.title as course_title
        FROM quiz_attempts qa
        JOIN quizzes q ON q.id = qa.quiz_id
        JOIN courses c ON c.id = q.course_id
-       WHERE qa.user_id = $1 AND qa.status = 'completed'
+       WHERE qa.user_id = $1 AND qa.status = 'completed' AND COALESCE(c.organization_id, 'default-org') = $2
        ORDER BY qa.completed_at DESC`,
-      [userId]
+      [userId, organizationId]
     );
 
     // For each attempt, calculate rank and percentile
     const results = await Promise.all(attempts.map(async (attempt: any) => {
+      if (attempt.show_results_immediately === false) {
+        return {
+          id: attempt.id, attemptId: attempt.id, quizId: attempt.quiz_id, quizTitle: attempt.quiz_title, courseTitle: attempt.course_title,
+          timeTaken: attempt.time_spent_seconds || 0, status: 'AWAITING_RESULT', submittedAt: attempt.completed_at
+        };
+      }
+
       // Get total students who took this quiz
       const totalStudentsRes = await queryOne(
-        'SELECT COUNT(DISTINCT user_id) as count FROM quiz_attempts WHERE quiz_id = $1 AND status = $2',
-        [attempt.quiz_id, 'completed']
+        `SELECT COUNT(DISTINCT qa.user_id) AS count FROM quiz_attempts qa JOIN users u ON u.id = qa.user_id
+         WHERE qa.quiz_id = $1 AND qa.status = 'completed' AND COALESCE(u.organization_id, 'default-org') = $2`,
+        [attempt.quiz_id, organizationId]
       );
       const totalStudents = parseInt(totalStudentsRes?.count || '0');
 
       // Get rank - count how many students scored higher
       const rankRes = await queryOne(
-        `SELECT COUNT(*) + 1 as rank FROM quiz_attempts
-         WHERE quiz_id = $1 AND status = 'completed' AND score > $2`,
-        [attempt.quiz_id, attempt.score]
+        `SELECT COUNT(DISTINCT qa.user_id) + 1 AS rank FROM quiz_attempts qa JOIN users u ON u.id = qa.user_id
+         WHERE qa.quiz_id = $1 AND qa.status = 'completed' AND qa.score > $2
+           AND qa.user_id <> $3 AND COALESCE(u.organization_id, 'default-org') = $4`,
+        [attempt.quiz_id, attempt.score, userId, organizationId]
       );
       const rank = parseInt(rankRes?.rank || '1');
 
@@ -966,7 +1049,11 @@ export const lmsDB: any = {
   },
 
   async getQuizAttemptsByUserAndQuiz(userId: string, quizId: string): Promise<any[]> {
-    return query('SELECT * FROM quiz_attempts WHERE user_id = $1 AND quiz_id = $2 ORDER BY completed_at DESC', [userId, quizId]);
+    return query(`SELECT qa.*, q.show_results_immediately FROM quiz_attempts qa
+                  JOIN quizzes q ON q.id = qa.quiz_id JOIN courses c ON c.id = q.course_id JOIN users u ON u.id = qa.user_id
+                  WHERE qa.user_id = $1 AND qa.quiz_id = $2
+                    AND COALESCE(u.organization_id, 'default-org') = COALESCE(c.organization_id, 'default-org')
+                  ORDER BY qa.completed_at DESC`, [userId, quizId]);
   },
 
   async getQuizAttemptsByUserAndCourse(userId: string, courseId: string): Promise<any[]> {
@@ -981,29 +1068,42 @@ export const lmsDB: any = {
     );
   },
 
-  async getAllQuizAttemptsByQuizIds(quizIds: string[]): Promise<any[]> {
+  async getAllQuizAttemptsByQuizIds(quizIds: string[], organizationId: string): Promise<any[]> {
     if (!quizIds.length) return [];
     const placeholders = quizIds.map((_, i) => `$${i + 1}`).join(',');
-    return query(`SELECT qa.*, u.full_name as student_name, u.email as student_email, u.mobile as student_mobile FROM quiz_attempts qa JOIN users u ON u.id = qa.user_id WHERE qa.quiz_id IN (${placeholders}) ORDER BY qa.completed_at DESC`, quizIds);
+    return query(`SELECT qa.*, u.full_name as student_name, u.email as student_email, u.mobile as student_mobile FROM quiz_attempts qa JOIN users u ON u.id = qa.user_id WHERE qa.quiz_id IN (${placeholders}) AND COALESCE(u.organization_id, 'default-org') = $${quizIds.length + 1} ORDER BY qa.completed_at DESC`, [...quizIds, organizationId]);
   },
 
-  async getQuizAttemptById(attemptId: string): Promise<any | null> {
-    return queryOne('SELECT * FROM quiz_attempts WHERE id = $1 LIMIT 1', [attemptId]);
+  async getQuizAttemptById(attemptId: string, organizationId: string): Promise<any | null> {
+    return queryOne(`SELECT qa.*, q.show_results_immediately FROM quiz_attempts qa
+                     JOIN quizzes q ON q.id = qa.quiz_id JOIN courses c ON c.id = q.course_id JOIN users u ON u.id = qa.user_id
+                     WHERE qa.id = $1 AND COALESCE(u.organization_id, 'default-org') = $2
+                       AND COALESCE(c.organization_id, 'default-org') = $2`, [attemptId, organizationId]);
   },
 
   async createQuizAttempt(data: any): Promise<any> {
     const now = new Date().toISOString();
     const attempt = { id: data.id || uuidv4(), ...data, createdAt: now };
 
-    await execute(
-      `INSERT INTO quiz_attempts (id, user_id, quiz_id, course_id, score, total_marks, percentage, passed, time_spent_seconds, answers, proctor_data, status, started_at, completed_at, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+    const saved = await execute(
+      `INSERT INTO quiz_attempts (id, user_id, quiz_id, course_id, score, total_marks, percentage, passed, time_spent_seconds, answers, proctor_data, status, started_at, completed_at, created_at, exam_schedule_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+       ON CONFLICT (user_id, quiz_id, exam_schedule_id) WHERE exam_schedule_id IS NOT NULL DO NOTHING`,
       [attempt.id, attempt.userId, attempt.quizId, attempt.courseId, attempt.score, attempt.totalMarks,
        attempt.percentage, attempt.passed, attempt.timeSpentSeconds, JSON.stringify(attempt.answers || []),
        JSON.stringify(attempt.proctorData || {}), attempt.status || 'completed', attempt.startedAt || now,
-       attempt.completedAt || now, now]
+       attempt.completedAt || now, now, attempt.scheduleId ?? null]
     );
+    if (!saved.rowCount) return this.getScheduledQuizAttempt(attempt.userId, attempt.quizId, attempt.scheduleId);
     return attempt;
+  },
+
+  async getScheduledQuizAttempt(userId: string, quizId: string, scheduleId: string): Promise<any> {
+    return queryOne(
+      `SELECT id, score::float8 AS score, total_marks::float8 AS "totalMarks", percentage, passed,
+              time_spent_seconds AS "timeSpentSeconds", answers, proctor_data AS "proctorData"
+       FROM quiz_attempts WHERE user_id = $1 AND quiz_id = $2 AND exam_schedule_id = $3`, [userId, quizId, scheduleId]
+    );
   },
 
   async getTestSeriesEnrolledStudents(testSeriesId: string, organizationId: string): Promise<any[]> {
@@ -1046,21 +1146,13 @@ export const lmsDB: any = {
     return payment;
   },
 
-  async updatePayment(id: string, data: any, organizationId: string): Promise<boolean> {
-    const result = await execute(
-      `UPDATE payments SET status = $1, razorpay_payment_id = $2, razorpay_signature = $3, updated_at = $4
-       WHERE id = $5 AND COALESCE(organization_id, 'default-org') = $6`,
-      [data.status, data.razorpayPaymentId || null, data.razorpaySignature || null, new Date().toISOString(), id, organizationId]
-    );
-    return (result.rowCount || 0) > 0;
-  },
-
   // Unscoped on purpose: callers must compare organization_id with the caller's own.
   async getPaymentById(id: string): Promise<any | null> {
     return queryOne(
       `SELECT ${PAYMENT_COLUMNS}, u.full_name, u.email as user_email, c.title as course_title
        FROM payments p
        JOIN users u ON u.id = p.user_id
+         AND COALESCE(u.organization_id, 'default-org') = COALESCE(p.organization_id, 'default-org')
        LEFT JOIN courses c ON c.id = p.course_id
          AND COALESCE(c.organization_id, 'default-org') = COALESCE(p.organization_id, 'default-org')
        WHERE p.id = $1`,
@@ -1136,7 +1228,7 @@ export const lmsDB: any = {
       ) return { ok: false, reason: 'AMOUNT_MISMATCH' };
 
       const payment = { id: row.id, userId: row.user_id, courseId: row.course_id, organizationId: row.payment_org, amount: Number(row.amount) };
-      if (row.status === 'PAID') {
+      if (row.status === 'PAID' || row.status === 'PARTIALLY_REFUNDED') {
         return row.razorpay_payment_id === paymentId
           ? { ok: true, payment, alreadySettled: true }
           : { ok: false, reason: 'ALREADY_SETTLED' };
@@ -1156,11 +1248,42 @@ export const lmsDB: any = {
            ON CONFLICT (user_id, course_id) DO UPDATE
              SET status = 'ACTIVE', payment_order_id = EXCLUDED.payment_order_id,
                  amount_paid = EXCLUDED.amount_paid, updated_at = EXCLUDED.updated_at
-             WHERE enrollments.status <> 'ACTIVE'`,
+             WHERE enrollments.status <> 'ACTIVE'
+               AND COALESCE(enrollments.organization_id, 'default-org') = EXCLUDED.organization_id`,
           [uuidv4(), row.user_id, row.course_id, orderId, row.amount, now, row.payment_org]
         );
       }
       return { ok: true, payment };
+    });
+  },
+
+  async applyPaymentRefund(orderId: string, paymentId: string, amount: number, currency: string, full: boolean): Promise<boolean> {
+    return withTransaction(async client => {
+      const { rows } = await client.query(
+        `SELECT p.id, p.status, p.user_id, p.course_id, COALESCE(p.organization_id, 'default-org') AS organization_id
+         FROM payments p JOIN users u ON u.id = p.user_id
+         WHERE p.razorpay_order_id = $1 AND p.razorpay_payment_id = $2 AND p.amount = $3 AND p.currency = $4
+           AND COALESCE(u.organization_id, 'default-org') = COALESCE(p.organization_id, 'default-org')
+           AND (p.course_id IS NULL OR EXISTS (SELECT 1 FROM courses c WHERE c.id = p.course_id
+             AND COALESCE(c.organization_id, 'default-org') = COALESCE(p.organization_id, 'default-org')))
+         FOR UPDATE OF p`,
+        [orderId, paymentId, amount, currency]
+      );
+      if (rows.length !== 1) return false;
+      const payment = rows[0];
+      if (payment.status === 'REFUNDED') return true;
+      if (payment.status !== 'PAID' && payment.status !== 'PARTIALLY_REFUNDED') return false;
+      await client.query('UPDATE payments SET status = $1, updated_at = NOW() WHERE id = $2',
+        [full ? 'REFUNDED' : 'PARTIALLY_REFUNDED', payment.id]);
+      if (full && payment.course_id) {
+        await client.query(
+          `UPDATE enrollments SET status = 'CANCELLED', updated_at = NOW()
+           WHERE user_id = $1 AND course_id = $2 AND payment_order_id = $3 AND status = 'ACTIVE'
+             AND COALESCE(organization_id, 'default-org') = $4`,
+          [payment.user_id, payment.course_id, orderId, payment.organization_id]
+        );
+      }
+      return true;
     });
   },
 
@@ -1247,12 +1370,15 @@ export const lmsDB: any = {
     const now = new Date().toISOString();
     const schedule = { id: uuidv4(), ...data, createdAt: now, updatedAt: now };
 
-    await execute(
-      `INSERT INTO exam_schedules (id, course_id, title, description, start_date, end_date, quiz_ids, instructions, is_active, created_by, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    await withTransaction(async client => {
+      await client.query(
+      `INSERT INTO exam_schedules (id, course_id, title, description, start_date, end_date, quiz_ids, instructions, is_active, created_by, created_at, updated_at, live_enabled)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
       [schedule.id, schedule.courseId, schedule.title, schedule.description || '', schedule.startDate, schedule.endDate,
-       schedule.quizIds || [], schedule.instructions || '', schedule.isActive !== false, schedule.createdBy, now, now]
-    );
+       schedule.quizIds || [], schedule.instructions || '', schedule.isActive !== false, schedule.createdBy, now, now, schedule.live === true]
+      );
+      if (schedule.live) await snapshotLivePapers(client, schedule.id, schedule.courseId, schedule.quizIds);
+    });
     return schedule;
   },
 
@@ -1260,8 +1386,29 @@ export const lmsDB: any = {
     return query('SELECT * FROM exam_schedules WHERE course_id = $1 ORDER BY start_date DESC', [courseId]);
   },
 
+  async getExamQuizSummary(courseId: string): Promise<any[]> {
+    return query(
+      `SELECT q.id, q.title, q.description, q.is_published AS published, COUNT(p.id)::int AS "questionCount",
+              COALESCE(SUM(p.marks), 0)::int AS "totalMarks"
+       FROM quizzes q LEFT JOIN questions p ON p.quiz_id = q.id
+       WHERE q.course_id = $1 GROUP BY q.id ORDER BY q.sequence_number, q.id`, [courseId]
+    );
+  },
+
+  async countActiveExamCandidates(courseId: string, organizationId: string): Promise<number> {
+    const result = await queryOne<{ count: number }>(
+      `SELECT COUNT(*)::int AS count FROM enrollments e
+       JOIN users u ON u.id = e.user_id JOIN courses c ON c.id = e.course_id
+       WHERE e.course_id = $1 AND e.status = 'ACTIVE' AND u.is_active
+         AND COALESCE(e.organization_id, 'default-org') = $2
+         AND COALESCE(u.organization_id, 'default-org') = $2
+         AND COALESCE(c.organization_id, 'default-org') = $2`, [courseId, organizationId]
+    );
+    return result?.count ?? 0;
+  },
+
   // EXAM MODULES
-  async getExamModules(): Promise<any[]> {
+  async getExamModules(organizationId: string): Promise<any[]> {
     // Get all courses that are exam modules (type = 'exam', 'entrance_exam', or 'test_series' with quizzes)
     return query(
       `SELECT c.*,
@@ -1269,7 +1416,9 @@ export const lmsDB: any = {
         (SELECT json_agg(q.*) FROM quizzes q WHERE q.course_id = c.id) as quizzes
        FROM courses c
        WHERE c.type IN ('exam', 'entrance_exam', 'test_series')
-       ORDER BY c.created_at DESC`
+         AND COALESCE(c.organization_id, 'default-org') = $1
+       ORDER BY c.created_at DESC`,
+      [organizationId]
     );
   },
 
@@ -1333,21 +1482,21 @@ export const lmsDB: any = {
     return { attemptId, score, totalMarks, correct, wrong, unanswered, percentage: totalMarks > 0 ? (score / totalMarks) * 100 : 0 };
   },
 
-  async getStudentExamModules(userId: string): Promise<any[]> {
+  async getStudentExamModules(userId: string, organizationId: string): Promise<any[]> {
     // Get enrolled courses that are exam modules
     const enrollments = await query(
       `SELECT e.*, c.* FROM enrollments e
        JOIN courses c ON c.id = e.course_id
-       WHERE e.user_id = $1 AND e.status = 'active' AND (c.type = 'exam' OR c.type = 'entrance_exam')
-         AND COALESCE(e.organization_id, 'default-org') = COALESCE(c.organization_id, 'default-org')
+       WHERE e.user_id = $1 AND e.status = 'ACTIVE' AND (c.type = 'exam' OR c.type = 'entrance_exam')
+         AND COALESCE(e.organization_id, 'default-org') = $2 AND COALESCE(c.organization_id, 'default-org') = $2
        ORDER BY e.enrolled_at DESC`,
-      [userId]
+      [userId, organizationId]
     );
 
     // Add schedules and quizzes for each
     for (const enrollment of enrollments) {
       enrollment.schedules = await query('SELECT * FROM exam_schedules WHERE course_id = $1 ORDER BY start_date DESC', [enrollment.course_id]);
-      enrollment.quizzes = await query('SELECT * FROM quizzes WHERE course_id = $1 ORDER BY created_at DESC', [enrollment.course_id]);
+      enrollment.quizzes = await query('SELECT * FROM quizzes WHERE course_id = $1 AND is_published = true ORDER BY created_at DESC', [enrollment.course_id]);
     }
 
     return enrollments;
@@ -1377,7 +1526,8 @@ export const lmsDB: any = {
 
   // BACKUP/RESTORE
   async exportBackup(): Promise<any> {
-    const tables = ['users', 'sessions', 'otps', 'courses', 'sections', 'lessons', 'enrollments', 'course_progress', 'quizzes', 'questions', 'quiz_attempts', 'assignments', 'assignment_submissions', 'payments', 'faculty', 'chat_messages', 'exam_schedules', 'proctor_events', 'notifications'];
+    // Sessions and OTPs are left out: a backup file must not contain live refresh tokens or codes.
+    const tables = ['organizations', 'users', 'courses', 'sections', 'lessons', 'enrollments', 'course_progress', 'quizzes', 'questions', 'quiz_attempts', 'assignments', 'assignment_submissions', 'payments', 'faculty', 'chat_messages', 'exam_schedules', 'proctor_events', 'notifications'];
     const backup: any = {};
 
     for (const table of tables) {
@@ -1484,12 +1634,14 @@ export const examSecurityDB = {
     return queryOne('SELECT * FROM seb_configs WHERE id = $1 LIMIT 1', [id]);
   },
 
-  async getSebConfigs(examId?: string, centerCode?: string): Promise<any[]> {
+  // With an organization: that organization's configs plus the global ones (exam_id NULL).
+  async getSebConfigs(examId?: string, centerCode?: string, organizationId?: string): Promise<any[]> {
     let sql = 'SELECT * FROM seb_configs WHERE is_active = true';
     const values: any[] = [];
     let paramIndex = 1;
     if (examId) { sql += ` AND (exam_id = $${paramIndex} OR exam_id IS NULL)`; values.push(examId); paramIndex++; }
     if (centerCode) { sql += ` AND (center_code = $${paramIndex} OR center_code IS NULL)`; values.push(centerCode); paramIndex++; }
+    if (organizationId) { sql += ` AND (exam_id IS NULL OR (TRUE${examInOrg('exam_id', paramIndex)}))`; values.push(organizationId); }
     sql += ' ORDER BY exam_id DESC NULLS LAST, created_at DESC';
     return query(sql, values);
   },
@@ -1607,107 +1759,6 @@ export const examSecurityDB = {
   },
 
   // PRE-EXAM CHECK
-  async validateExamToken(token: string): Promise<{ valid: boolean; data?: any; error?: string }> {
-    try {
-      const session = await queryOne('SELECT * FROM online_exam_sessions WHERE session_token = $1 LIMIT 1', [token]);
-
-      if (!session) {
-        return { valid: false, error: 'Invalid exam token' };
-      }
-
-      if (session.status === 'COMPLETED' || session.status === 'TERMINATED' || session.status === 'AUTO_SUBMITTED') {
-        return { valid: false, error: 'Exam session has already been completed' };
-      }
-
-      const shiftInfo = await queryOne(`
-        SELECT es.*, ec.name as center_name, ec.address as center_address, ec.code as center_code, c.title as exam_title, c.slug as exam_slug
-        FROM exam_shifts es
-        JOIN exam_centers ec ON ec.id = es.exam_center_id
-        JOIN courses c ON c.id = ec.exam_id
-        WHERE es.id = $1 LIMIT 1
-      `, [session.exam_shift_id]);
-
-      if (!shiftInfo) {
-        return { valid: false, error: 'Exam shift not found' };
-      }
-
-      const now = new Date();
-      const shiftStart = new Date(`${shiftInfo.shift_date}T${shiftInfo.start_time}`);
-      const shiftEnd = new Date(`${shiftInfo.shift_date}T${shiftInfo.end_time}`);
-
-      if (now < shiftStart) {
-        return { valid: false, error: 'Exam has not started yet' };
-      }
-      if (now > shiftEnd) {
-        return { valid: false, error: 'Exam has ended' };
-      }
-
-      const proctorSettings = await queryOne(
-        'SELECT * FROM system_settings WHERE key = $1 LIMIT 1',
-        ['proctoring.enabled']
-      );
-
-      return {
-        valid: true,
-        data: {
-          sessionId: session.id,
-          examShiftId: session.exam_shift_id,
-          examId: session.exam_id,
-          centerId: session.exam_center_id,
-          shift: shiftInfo,
-          proctoring: proctorSettings?.value || { enabled: true, faceDetection: true, tabSwitchLimit: 3, sebRequired: true },
-          candidate: {
-            userId: session.user_id,
-            rollNumber: session.roll_number,
-            name: session.candidate_name,
-            photo: session.candidate_photo
-          }
-        }
-      };
-    } catch (err: any) {
-      return { valid: false, error: err.message };
-    }
-  },
-
-  async validateDeviceForExam(token: string, fingerprint: string): Promise<any> {
-    try {
-      const session = await queryOne('SELECT * FROM online_exam_sessions WHERE session_token = $1 LIMIT 1', [token]);
-
-      if (!session) {
-        return { valid: false, error: 'Invalid exam token' };
-      }
-
-      const existingSession = await queryOne('SELECT * FROM exam_sessions WHERE attempt_id = $1 LIMIT 1', [session.id]);
-
-      if (existingSession) {
-        if (existingSession.fingerprint_hash !== fingerprint) {
-          await examSecurityDB.logProctorEvent({
-            attemptId: session.id,
-            userId: session.user_id,
-            examId: session.exam_id,
-            eventType: 'DEVICE_MISMATCH',
-            severity: 'critical',
-            message: 'Device fingerprint mismatch - possible device change',
-            violationCountAtEvent: 0,
-            metadata: { expectedFingerprint: existingSession.fingerprint_hash, receivedFingerprint: fingerprint }
-          });
-          return { valid: false, error: 'Device validation failed. You can only take the exam on the registered device.' };
-        }
-        return { valid: true, data: { sessionId: existingSession.id, message: 'Device validated successfully' } };
-      }
-
-      const fpHash = await queryOne('SELECT * FROM system_settings WHERE key = $1 LIMIT 1', ['security.device_fingerprint_hash_algorithm']);
-      const algorithm = fpHash?.value || 'sha256';
-
-      const crypto = require('crypto');
-      const hash = crypto.createHash(algorithm).update(fingerprint).digest('hex');
-
-      return { valid: true, data: { fingerprintHash: hash, message: 'Device fingerprint accepted for registration' } };
-    } catch (err: any) {
-      return { valid: false, error: err.message };
-    }
-  },
-
   async checkVPNProxy(ip: string): Promise<any> {
     // In production, integrate with IP geolocation service (ipapi.co, ipinfo.io, etc.)
     // For now, return safe defaults
@@ -1768,234 +1819,6 @@ export const examSecurityDB = {
       message: 'No VPN/Proxy detected (fallback)'
     };
   },
-
-  // LIVE EXAM
-  async startExamSession(userId: string, token: string): Promise<any | null> {
-    try {
-      const validation = await this.validateExamToken(token);
-      if (!validation.valid) return null;
-
-      const sessionData = validation.data!;
-      const attemptId = sessionData.sessionId;
-
-      // Create exam session with device binding
-      const existingSession = await queryOne('SELECT * FROM exam_sessions WHERE attempt_id = $1 LIMIT 1', [attemptId]);
-      if (existingSession) {
-        await execute(
-          `UPDATE exam_sessions SET status = 'active', updated_at = NOW() WHERE attempt_id = $1`,
-          [attemptId]
-        );
-        return { attemptId, examSessionId: existingSession.id, status: 'resumed', ...sessionData };
-      }
-
-      // Create new exam session
-      const newSession = await this.createExamSession({
-        attemptId,
-        userId,
-        examId: sessionData.examId,
-        fingerprintHash: '', // Will be updated via validate-device
-        userAgent: 'Exam Browser',
-        sebValidated: false
-      });
-
-      // Update online_exam_sessions status
-      await execute(
-        `UPDATE online_exam_sessions SET status = 'ACTIVE', started_at = NOW() WHERE id = $1`,
-        [attemptId]
-      );
-
-      // Log proctoring event
-      await this.logProctorEvent({
-        attemptId,
-        userId,
-        examId: sessionData.examId,
-        eventType: 'EXAM_STARTED',
-        severity: 'info',
-        message: 'Exam session started',
-        timeElapsedSeconds: 0
-      });
-
-      return { attemptId, examSessionId: newSession.id, status: 'started', ...sessionData };
-    } catch (err: any) {
-      console.error('startExamSession error:', err);
-      return null;
-    }
-  },
-
-  async saveExamAnswers(attemptId: string, userId: string, data: any): Promise<any> {
-    try {
-      const { answers, timeElapsedSeconds, currentQuestionIndex } = data;
-
-      await execute(
-        `UPDATE quiz_attempts SET answers = $1::jsonb, time_spent_seconds = $2, current_question_index = $3, updated_at = NOW()
-         WHERE exam_session_id = $4 AND user_id = $5 AND status = 'in_progress'`,
-        [JSON.stringify(answers), timeElapsedSeconds || 0, currentQuestionIndex || 0, attemptId, userId]
-      );
-
-      // Log save event
-      await this.logProctorEvent({
-        attemptId,
-        userId,
-        examId: '',
-        eventType: 'ANSWERS_SAVED',
-        severity: 'info',
-        message: 'Answers auto-saved',
-        timeElapsedSeconds: timeElapsedSeconds,
-        metadata: { questionCount: Object.keys(answers || {}).length }
-      });
-
-      return { success: true, savedAt: new Date().toISOString() };
-    } catch (err: any) {
-      console.error('saveExamAnswers error:', err);
-      throw err;
-    }
-  },
-
-  async submitExam(attemptId: string, userId: string, data: any): Promise<any> {
-    try {
-      const { answers, timeSpentSeconds, proctorData, submissionType } = data;
-
-      // Get the quiz ID from the exam session
-      const onlineSession = await queryOne('SELECT * FROM online_exam_sessions WHERE id = $1 LIMIT 1', [attemptId]);
-      if (!onlineSession) throw new Error('Exam session not found');
-
-      // Get the quiz for this exam
-      const quiz = await queryOne('SELECT * FROM quizzes WHERE course_id = $1 AND is_exam = true LIMIT 1', [onlineSession.exam_id]);
-      if (!quiz) throw new Error('Exam quiz not found');
-
-      // Calculate score
-      const questions = await query('SELECT id, marks, negative_marks, correct_answer FROM questions WHERE quiz_id = $1', [quiz.id]);
-
-      let score = 0;
-      let correct = 0;
-      let wrong = 0;
-      let unanswered = 0;
-      const totalMarks = questions.reduce((sum: number, q: any) => sum + (q.marks || 1), 0);
-
-      questions.forEach((q: any) => {
-        const userAnswer = answers?.[q.id] || [];
-        const correctAnswer = q.correct_answer;
-        if (userAnswer.length === 0) {
-          unanswered++;
-        } else if (Array.isArray(correctAnswer) ? correctAnswer.some((ca: any) => userAnswer.includes(ca)) : userAnswer.includes(correctAnswer)) {
-          score += q.marks || 1;
-          correct++;
-        } else {
-          score -= q.negative_marks || 0;
-          wrong++;
-        }
-      });
-
-      const attemptRecordId = uuidv4();
-      const now = new Date().toISOString();
-
-      // Save quiz attempt
-      await execute(
-        `INSERT INTO quiz_attempts (id, user_id, quiz_id, exam_session_id, answers, score, total_marks, correct_answers, wrong_answers, unanswered, time_spent_seconds, status, started_at, completed_at, proctor_data)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'completed', $12, $13, $14)`,
-        [attemptRecordId, userId, quiz.id, attemptId, JSON.stringify(answers), score, totalMarks, correct, wrong, unanswered, timeSpentSeconds, now, now, proctorData ? JSON.stringify(proctorData) : null]
-      );
-
-      // Update exam session
-      await execute(
-        `UPDATE exam_sessions SET status = 'completed', ended_at = NOW(), updated_at = NOW() WHERE attempt_id = $1`,
-        [attemptId]
-      );
-
-      // Update online_exam_sessions
-      await execute(
-        `UPDATE online_exam_sessions SET status = $1, completed_at = NOW() WHERE id = $2`,
-        [submissionType === 'AUTO_SUBMIT' ? 'AUTO_SUBMITTED' : 'COMPLETED', attemptId]
-      );
-
-      // Log proctoring event
-      await this.logProctorEvent({
-        attemptId,
-        userId,
-        examId: onlineSession.exam_id,
-        eventType: submissionType === 'AUTO_SUBMIT' ? 'EXAM_AUTO_SUBMITTED' : 'EXAM_SUBMITTED',
-        severity: 'info',
-        message: submissionType === 'AUTO_SUBMIT' ? 'Exam auto-submitted due to violations' : 'Exam submitted by student',
-        timeElapsedSeconds: timeSpentSeconds,
-        metadata: { score, totalMarks, correct, wrong, unanswered, submissionType }
-      });
-
-      return {
-        attemptId: attemptRecordId,
-        score,
-        totalMarks,
-        correct,
-        wrong,
-        unanswered,
-        percentage: totalMarks > 0 ? (score / totalMarks) * 100 : 0,
-        submittedAt: now
-      };
-    } catch (err: any) {
-      console.error('submitExam error:', err);
-      throw err;
-    }
-  },
-
-  async saveProctoringEvents(attemptId: string, userId: string, events: any[]): Promise<void> {
-    if (!events.length) return;
-
-    for (const event of events) {
-      await this.logProctorEvent({
-        attemptId,
-        userId,
-        examId: event.examId || '',
-        eventType: event.type,
-        severity: event.severity || 'info',
-        message: event.message,
-        violationCountAtEvent: event.violationCount,
-        timeElapsedSeconds: event.timeElapsedSeconds,
-        metadata: event.metadata
-      });
-    }
-  },
-
-  async getExamResult(attemptId: string, userId: string): Promise<any | null> {
-    const attempt = await queryOne(
-      `SELECT qa.*, q.title as quiz_title, c.title as course_title
-       FROM quiz_attempts qa
-       JOIN quizzes q ON q.id = qa.quiz_id
-       JOIN courses c ON c.id = q.course_id
-       WHERE qa.exam_session_id = $1 AND qa.user_id = $2 LIMIT 1`,
-      [attemptId, userId]
-    );
-
-    if (!attempt) return null;
-
-    // Get detailed breakdown - questions have correct_answer in JSONB
-    const answers = attempt.answers || {};
-    const questions = await query('SELECT * FROM questions WHERE quiz_id = $1', [attempt.quiz_id]);
-
-    const breakdown = questions.map((q: any) => {
-      const correctAnswer = q.correct_answer;
-      const userAnswers = answers[q.id] || [];
-      const isCorrect = userAnswers.length > 0 && (Array.isArray(correctAnswer) ? correctAnswer.some((ca: any) => userAnswers.includes(ca)) : userAnswers.includes(correctAnswer));
-      const isAnswered = userAnswers.length > 0;
-      const earnedMarks = isCorrect ? (q.marks || 1) : (isAnswered ? -(q.negative_marks || 0) : 0);
-
-      return {
-        questionId: q.id,
-        questionNumber: q.order_index,
-        questionText: q.question_text,
-        marks: q.marks || 1,
-        negativeMarks: q.negative_marks || 0,
-        userAnswer: userAnswers[0] || null,
-        correctAnswer: correctAnswer,
-        isCorrect,
-        isAnswered,
-        earnedMarks
-      };
-    });
-
-    return {
-      ...attempt,
-      breakdown
-    };
-  }
 };
 
 // ============================================
@@ -2147,9 +1970,14 @@ export const systemDB = {
     );
   },
 
-  async getAuditLogs(limit = 100, offset = 0): Promise<any[]> {
+  // organizationId null = every organization (platform super-admins only).
+  async getAuditLogs(limit = 100, offset = 0, organizationId: string | null): Promise<any[]> {
     return query(
-      `SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ${Math.min(limit, 500)} OFFSET ${offset}`
+      `SELECT a.* FROM audit_logs a
+       WHERE $3::text IS NULL OR EXISTS (
+         SELECT 1 FROM users u WHERE u.id::text = a.actor_id::text AND COALESCE(u.organization_id, 'default-org') = $3)
+       ORDER BY a.created_at DESC LIMIT $1 OFFSET $2`,
+      [Math.min(limit, 500), offset, organizationId]
     );
   },
 
@@ -2158,7 +1986,8 @@ export const systemDB = {
     const [dbHealthy, errorStats, activeSessions, recentLogins] = await Promise.all([
       healthCheck().catch(() => false),
       systemDB.getErrorStats(),
-      queryOne(`SELECT COUNT(*) AS count FROM online_exam_sessions WHERE status = 'IN_PROGRESS'`),
+      queryOne(`SELECT (SELECT COUNT(*) FROM online_exam_sessions WHERE status = 'IN_PROGRESS') +
+                      (SELECT COUNT(*) FROM live_exam_attempts WHERE completed_at IS NULL AND deadline > NOW()) AS count`),
       queryOne(`SELECT COUNT(*) AS count FROM users WHERE last_login_at > NOW() - INTERVAL '24 hours'`)
     ]);
 
@@ -2228,6 +2057,33 @@ export const admissionDB = {
     return queryOne('SELECT * FROM admission_forms WHERE id = $1 LIMIT 1', [id]);
   },
 
+  async confirmFormPayment(formId: string, paymentId: string, organizationId: string, capture: { id: string; signature: string } | null): Promise<boolean> {
+    return withTransaction(async client => {
+      const { rows: [form] } = await client.query(
+        `SELECT f.status, p.status AS payment_status, p.razorpay_payment_id
+         FROM admission_forms f JOIN payments p ON p.id::text = f.payment_id::text
+         JOIN courses c ON c.id::text = f.exam_id::text JOIN users u ON u.id = p.user_id
+         WHERE f.id = $1 AND p.id = $2 AND p.course_id = c.id
+           AND COALESCE(p.organization_id, 'default-org') = $3 AND COALESCE(c.organization_id, 'default-org') = $3
+           AND COALESCE(u.organization_id, 'default-org') = $3
+         FOR UPDATE OF p, f`, [formId, paymentId, organizationId]
+      );
+      if (!form) return false;
+      if (form.status === 'CONFIRMED' && form.payment_status === 'PAID') return form.razorpay_payment_id === (capture?.id ?? null);
+      if (!['SUBMITTED', 'UNDER_REVIEW', 'DOCUMENTS_VERIFIED', 'PAYMENT_PENDING'].includes(form.status) ||
+          !['CREATED', 'FAILED'].includes(form.payment_status)) return false;
+      await client.query(
+        `UPDATE payments SET status = 'PAID', method = $1, razorpay_payment_id = $2, razorpay_signature = $3, updated_at = NOW()
+         WHERE id = $4`, [capture ? 'admission' : 'offline', capture?.id ?? null, capture?.signature ?? null, paymentId]
+      );
+      await client.query(
+        `UPDATE admission_forms SET payment_status = 'PAID', status = 'CONFIRMED', confirmed_at = NOW(), updated_at = NOW()
+         WHERE id = $1`, [formId]
+      );
+      return true;
+    });
+  },
+
   async getAdmissionFormByFormNumber(formNumber: string): Promise<any | null> {
     return queryOne('SELECT * FROM admission_forms WHERE form_number = $1 LIMIT 1', [formNumber]);
   },
@@ -2237,6 +2093,11 @@ export const admissionDB = {
     const values: any[] = [];
     let paramIndex = 1;
 
+    if (filters.organizationId) {
+      sql += examInOrg('exam_id', paramIndex);
+      values.push(filters.organizationId);
+      paramIndex++;
+    }
     if (filters.examId) {
       sql += ` AND exam_id = $${paramIndex}`;
       values.push(filters.examId);
@@ -2293,6 +2154,11 @@ export const admissionDB = {
     const values: any[] = [];
     let paramIndex = 1;
 
+    if (filters.organizationId) {
+      sql += examInOrg('exam_id', paramIndex);
+      values.push(filters.organizationId);
+      paramIndex++;
+    }
     if (filters.examId) {
       sql += ` AND exam_id = $${paramIndex}`;
       values.push(filters.examId);
@@ -2389,7 +2255,7 @@ export const admissionDB = {
     return center;
   },
 
-  async getExamCenters(examId: string | null, activeOnly = true): Promise<any[]> {
+  async getExamCenters(examId: string | null, activeOnly = true, organizationId?: string): Promise<any[]> {
     let sql: string;
     let values: any[];
     if (examId) {
@@ -2398,6 +2264,10 @@ export const admissionDB = {
     } else {
       sql = 'SELECT * FROM exam_centers WHERE 1=1';
       values = [];
+    }
+    if (organizationId) {
+      values.push(organizationId);
+      sql += examInOrg('exam_id', values.length);
     }
     if (activeOnly) sql += ' AND is_active = true';
     sql += ' ORDER BY city, code';
@@ -2456,7 +2326,7 @@ export const admissionDB = {
     return shift;
   },
 
-  async getExamShifts(examId?: string, centerId?: string): Promise<any[]> {
+  async getExamShifts(examId?: string, centerId?: string, organizationId?: string): Promise<any[]> {
     let sql = 'SELECT * FROM exam_shifts WHERE 1=1';
     const values: any[] = [];
     let paramIndex = 1;
@@ -2469,6 +2339,11 @@ export const admissionDB = {
     if (centerId) {
       sql += ` AND exam_center_id = $${paramIndex}`;
       values.push(centerId);
+      paramIndex++;
+    }
+    if (organizationId) {
+      sql += examInOrg('exam_id', paramIndex);
+      values.push(organizationId);
     }
     sql += ' ORDER BY shift_date, start_time';
     return query(sql, values);
@@ -2543,6 +2418,11 @@ export const admissionDB = {
     const values: any[] = [];
     let paramIndex = 1;
 
+    if (filters.organizationId) {
+      sql += formInOrg('form_id', paramIndex);
+      values.push(filters.organizationId);
+      paramIndex++;
+    }
     if (filters.examCenterId) {
       sql += ` AND exam_center_id = $${paramIndex}`;
       values.push(filters.examCenterId);
@@ -2741,19 +2621,19 @@ export const admissionDB = {
     const id = data.id || uuidv4();
     const answer = { id, ...data, createdAt: now, updatedAt: now };
 
+    // One row per question. The table's unique key includes created_at (its partition key), so a plain upsert never matches.
+    const updated = await execute(
+      `UPDATE online_exam_answers SET selected_option = $3, is_marked_for_review = $4, time_spent_seconds = $5, answer_sequence = $6,
+         changed_count = changed_count + 1, last_changed_at = $7, synced_at = $8, is_synced = $9, updated_at = $10
+       WHERE session_id = $1 AND question_id = $2`,
+      [answer.sessionId, answer.questionId, JSON.stringify(answer.selectedOption), answer.isMarkedForReview || false, answer.timeSpentSeconds || 0,
+       answer.answerSequence || 0, answer.lastChangedAt || now, answer.syncedAt, answer.isSynced || false, now]
+    );
+    if (updated.rowCount > 0) return answer;
+
     await execute(
       `INSERT INTO online_exam_answers (id, session_id, question_id, selected_option, is_marked_for_review, time_spent_seconds, answer_sequence, changed_count, first_answered_at, last_changed_at, synced_at, is_synced, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-       ON CONFLICT (session_id, question_id, created_at) DO UPDATE SET
-         selected_option = EXCLUDED.selected_option,
-         is_marked_for_review = EXCLUDED.is_marked_for_review,
-         time_spent_seconds = EXCLUDED.time_spent_seconds,
-         answer_sequence = EXCLUDED.answer_sequence,
-         changed_count = EXCLUDED.changed_count,
-         last_changed_at = EXCLUDED.last_changed_at,
-         synced_at = EXCLUDED.synced_at,
-         is_synced = EXCLUDED.is_synced,
-         updated_at = EXCLUDED.updated_at`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [
         answer.id, answer.sessionId, answer.questionId, JSON.stringify(answer.selectedOption),
         answer.isMarkedForReview || false, answer.timeSpentSeconds || 0, answer.answerSequence || 0,
@@ -2827,6 +2707,11 @@ export const admissionDB = {
     const values: any[] = [];
     let paramIndex = 1;
 
+    if (filters.organizationId) {
+      sql += formInOrg('form_id', paramIndex);
+      values.push(filters.organizationId);
+      paramIndex++;
+    }
     if (filters.examId) {
       sql += ` AND form_id IN (SELECT id FROM admission_forms WHERE exam_id = $${paramIndex})`;
       values.push(filters.examId);
@@ -2866,7 +2751,7 @@ export const admissionDB = {
       'allIndiaRank', 'categoryRank', 'stateRank', 'stateCategoryRank',
       'allIndiaPercentile', 'categoryPercentile', 'statePercentile',
       'isQualified', 'qualifyingCutoffScore', 'qualifyingCutoffPercentile',
-      'answerKeyVersion', 'evaluatedAt', 'evaluatedBy', 'resultStatus',
+      'answerKeyVersion', 'evaluatedAt', 'evaluatedBy', 'resultStatus', 'publishedAt',
       'objectionWindowOpensAt', 'objectionWindowClosesAt',
       'totalObjectionsRaised', 'objectionsAccepted', 'scoreAfterObjections'
     ];
@@ -3114,6 +2999,11 @@ export const admissionDB = {
     const values: any[] = [];
     let paramIndex = 1;
 
+    if (filters.organizationId) {
+      sql += formInOrg('form_id', paramIndex);
+      values.push(filters.organizationId);
+      paramIndex++;
+    }
     if (filters.counselingRoundId) {
       sql += ` AND counseling_round_id = $${paramIndex}`;
       values.push(filters.counselingRoundId);
@@ -3276,10 +3166,11 @@ export const admissionDB = {
   // ========== ADMIT CARD (Student) ==========
   async getStudentAdmitCard(userId: string): Promise<any | null> {
     return queryOne(`
-      SELECT ac.*, af.user_id
+      SELECT ac.*, u.id AS user_id
       FROM admit_cards ac
       JOIN admission_forms af ON af.id = ac.form_id
-      WHERE af.user_id = $1 AND ac.generated_at IS NOT NULL
+      JOIN users u ON u.email = af.email
+      WHERE u.id = $1 AND ac.generated_at IS NOT NULL
       ORDER BY ac.generated_at DESC LIMIT 1
     `, [userId]);
   },
@@ -3290,7 +3181,8 @@ export const admissionDB = {
     const card = await queryOne(`
       SELECT ac.id FROM admit_cards ac
       JOIN admission_forms af ON af.id = ac.form_id
-      WHERE ac.id = $1 AND af.user_id = $2
+      JOIN users u ON u.email = af.email
+      WHERE ac.id = $1 AND u.id = $2
     `, [admitCardId, userId]);
 
     if (!card) {
@@ -3304,474 +3196,43 @@ export const admissionDB = {
 
     return { success: true, downloadedAt: now };
   },
-
-  // ========== PRE-EXAM CHECK ==========
-  async validateExamToken(token: string): Promise<{ valid: boolean; data?: any; error?: string }> {
-    try {
-      // Token format: session_token from online_exam_sessions
-      const session = await queryOne('SELECT * FROM online_exam_sessions WHERE session_token = $1 LIMIT 1', [token]);
-
-      if (!session) {
-        return { valid: false, error: 'Invalid exam token' };
-      }
-
-      // Check if session is already completed/terminated
-      if (session.status === 'COMPLETED' || session.status === 'TERMINATED' || session.status === 'AUTO_SUBMITTED') {
-        return { valid: false, error: 'Exam session has already been completed' };
-      }
-
-      // Get exam details from exam_shift
-      const shiftInfo = await queryOne(`
-        SELECT es.*, ec.name as center_name, ec.address as center_address, ec.code as center_code, c.title as exam_title, c.slug as exam_slug
-        FROM exam_shifts es
-        JOIN exam_centers ec ON ec.id = es.exam_center_id
-        JOIN courses c ON c.id = ec.exam_id
-        WHERE es.id = $1
-      `, [session.exam_shift_id]);
-
-      if (!shiftInfo) {
-        return { valid: false, error: 'Exam center information not found' };
-      }
-
-      // Check if exam time is valid
-      const now = new Date();
-      const examDate = new Date(shiftInfo.exam_date);
-      const examStart = new Date(`${shiftInfo.exam_date}T${shiftInfo.exam_start_time}`);
-      const examEnd = new Date(`${shiftInfo.exam_date}T${shiftInfo.exam_end_time}`);
-
-      // Get proctoring settings from system_settings
-      const proctoringSettings = await query(`
-        SELECT key, value FROM system_settings
-        WHERE category = 'proctoring' OR category = 'exam_security'
-      `);
-
-      const settings: any = {};
-      proctoringSettings.forEach(s => settings[s.key] = s.value);
-
-      return {
-        valid: true,
-        data: {
-          examId: session.exam_id || shiftInfo.exam_id,
-          attemptId: session.id,
-          token: session.session_token,
-          examTitle: shiftInfo.exam_title || 'B.Tech Entrance Examination',
-          examDate: shiftInfo.exam_date,
-          shiftName: shiftInfo.shift_name,
-          startTime: shiftInfo.exam_start_time,
-          endTime: shiftInfo.exam_end_time,
-          centerName: shiftInfo.center_name,
-          duration: shiftInfo.duration_minutes || 180,
-          requiresSEB: settings.seb_enforced || false,
-          requiresCamera: settings.force_camera || true,
-          requiresMic: settings.require_mic || false,
-          proctoringLevel: settings.proctoring_level || 'HIGH',
-          instructions: settings.exam_instructions || 'Follow all exam rules. Camera must remain on throughout the exam. 3 violations will auto-submit your exam.'
-        }
-      };
-    } catch (err: any) {
-      return { valid: false, error: err.message };
-    }
-  },
-
-  async validateDeviceForExam(token: string, fingerprint: string): Promise<any> {
-    const session = await queryOne('SELECT * FROM online_exam_sessions WHERE session_token = $1 LIMIT 1', [token]);
-    if (!session) {
-      return { valid: false, message: 'Invalid token' };
-    }
-
-    // Check if this device fingerprint matches the registered one
-    const existingSession = await queryOne(
-      'SELECT * FROM exam_sessions WHERE attempt_id = $1 AND fingerprint_hash = $2 LIMIT 1',
-      [session.id, fingerprint]
-    );
-
-    if (existingSession) {
-      // Update the exam session with device info
-      await execute(
-        `UPDATE online_exam_sessions SET browser_fingerprint = $1, device_id = $2, updated_at = NOW() WHERE id = $3`,
-        [fingerprint, fingerprint.substring(0, 16), session.id]
-      );
-      return { valid: true, message: 'Device verified', isRegistered: true };
-    }
-
-    // Check if another device is already registered for this attempt
-    const otherDevice = await queryOne(
-      'SELECT * FROM exam_sessions WHERE attempt_id = $1 AND fingerprint_hash != $2 LIMIT 1',
-      [session.id, fingerprint]
-    );
-
-    if (otherDevice) {
-      // Check if re-entry is allowed
-      const reEntryAllowed = await queryOne(
-        "SELECT value FROM system_settings WHERE key = 'allow_re_entry'",
-        []
-      );
-
-      if (reEntryAllowed?.value === false) {
-        return {
-          valid: false,
-          message: 'This exam attempt is already registered to another device. Re-entry is not allowed.'
-        };
-      }
-    }
-
-    // Register this device
-    const now = new Date().toISOString();
-    const id = uuidv4();
-    await execute(
-      `INSERT INTO exam_sessions (id, attempt_id, user_id, exam_id, fingerprint_hash, user_agent, screen_resolution, timezone, language, ip_address, is_vpn, is_proxy, started_at, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'active')`,
-      [
-        id, session.id, session.user_id, session.exam_id, fingerprint,
-        session.user_agent, session.screen_resolution, session.timezone,
-        'en-IN', session.ip_address, false, false, now
-      ]
-    );
-
-    return { valid: true, message: 'Device registered', isRegistered: false };
-  },
-
-  async checkVPNProxy(ip: string): Promise<any> {
-    // In production, integrate with IP geolocation service (ipapi.co, ipinfo.io, maxmind, etc.)
-    // For now, return mock response
-    // TODO: Implement actual VPN/Proxy detection using IP geolocation API
-    return {
-      isVPN: false,
-      isProxy: false,
-      type: 'direct',
-      country: 'IN',
-      region: 'Bihar',
-      city: 'Patna',
-      checkedAt: new Date().toISOString()
-    };
-  },
-
-  // ========== LIVE EXAM ==========
-  async startExamSession(userId: string, token: string): Promise<any | null> {
-    try {
-      const session = await queryOne('SELECT * FROM online_exam_sessions WHERE session_token = $1 LIMIT 1', [token]);
-      if (!session) return null;
-
-      // Verify ownership
-      if (session.user_id !== userId) {
-        throw new Error('Unauthorized access to exam session');
-      }
-
-      // Check if already started
-      if (session.status === 'IN_PROGRESS' || session.status === 'COMPLETED' || session.status === 'AUTO_SUBMITTED') {
-        throw new Error('Exam session already started or completed');
-      }
-
-      // Get exam questions (decrypted if time window allows)
-      const shiftInfo = await queryOne(`
-        SELECT es.*, ec.name as center_name, ec.address as center_address, ec.code as center_code, c.title as exam_title, c.slug as exam_slug, c.duration_minutes
-        FROM exam_shifts es
-        JOIN exam_centers ec ON ec.id = es.exam_center_id
-        JOIN courses c ON c.id = ec.exam_id
-        WHERE es.id = $1
-      `, [session.exam_shift_id]);
-
-      if (!shiftInfo) {
-        throw new Error('Exam shift not found');
-      }
-
-      // Get quiz/questions for this exam
-      const quiz = await queryOne('SELECT * FROM quizzes WHERE course_id = $1 AND is_exam = true LIMIT 1', [shiftInfo.exam_id]);
-      if (!quiz) {
-        throw new Error('No exam quiz found for this course');
-      }
-
-      const questions = await query('SELECT * FROM questions WHERE quiz_id = $1 ORDER BY order_index', [quiz.id]);
-
-      // Format questions - options are in questions.options JSONB column
-      const formattedQuestions = questions.map((q: any, idx: number) => ({
-        id: q.id,
-        questionNumber: idx + 1,
-        questionText: q.question_text,
-        questionType: q.type || 'MCQ',
-        options: (q.options || []).map((opt: any, optIdx: number) => ({
-          id: opt.id || `opt-${optIdx}`,
-          optionText: opt.text || opt.optionText,
-          optionOrder: optIdx
-        })),
-        marks: q.marks || 1,
-        negativeMarks: q.negative_marks || 0,
-        sectionName: q.section_name || 'General'
-      }));
-
-      // Get sections
-      const sections = await query('SELECT DISTINCT section_name, COUNT(*) as question_count, SUM(marks) as marks FROM questions WHERE quiz_id = $1 GROUP BY section_name ORDER BY MIN(order_index)', [quiz.id]);
-
-      // Get proctoring settings
-      const proctoringSettings = await query(`
-        SELECT key, value FROM system_settings
-        WHERE category = 'proctoring' OR category = 'exam_security'
-      `);
-
-      const settings: any = {};
-      proctoringSettings.forEach(s => settings[s.key] = s.value);
-
-      // Update session status
-      const now = new Date().toISOString();
-      const endTime = new Date(now);
-      endTime.setMinutes(endTime.getMinutes() + (shiftInfo.duration_minutes || 180));
-
-      await execute(
-        `UPDATE online_exam_sessions
-         SET status = 'IN_PROGRESS', exam_start_time = $1, scheduled_end_time = $2, time_remaining_seconds = $3, updated_at = $1
-         WHERE id = $4`,
-        [now, endTime.toISOString(), (shiftInfo.duration_minutes || 180) * 60, session.id]
-      );
-
-      // Log proctoring event
-      await examSecurityDB.logProctorEvent({
-        attemptId: session.id,
-        userId,
-        examId: shiftInfo.exam_id,
-        eventType: 'exam_started',
-        severity: 'info',
-        message: 'Exam session started',
-        timeElapsedSeconds: 0,
-        metadata: { token, deviceFingerprint: session.browser_fingerprint }
-      });
-
-      return {
-        id: session.id,
-        examId: shiftInfo.exam_id,
-        attemptId: session.id,
-        token: session.session_token,
-        examTitle: shiftInfo.exam_title,
-        examDescription: shiftInfo.exam_slug,
-        duration: shiftInfo.duration_minutes || 180,
-        totalQuestions: formattedQuestions.length,
-        totalMarks: formattedQuestions.reduce((sum: number, q: any) => sum + q.marks, 0),
-        negativeMarking: settings.negative_marking || 0.25,
-        passMarks: settings.pass_marks || 40,
-        startTime: now,
-        endTime: endTime.toISOString(),
-        instructions: settings.exam_instructions || '',
-        proctoring: {
-          enabled: settings.proctoring_enabled !== false,
-          forceCamera: settings.force_camera || true,
-          faceDetection: settings.face_detection !== false,
-          tabSwitchDetection: settings.tab_switch_detection !== false,
-          devToolsDetection: settings.devtools_detection !== false,
-          copyPastePrevention: settings.copy_paste_prevention !== false,
-          maxViolations: settings.max_violations || 3,
-          sebEnforced: settings.seb_enforced || false
-        },
-        questions: formattedQuestions,
-        sections: sections.map((s: any) => ({
-          id: s.section_name.toLowerCase().replace(/\s+/g, '-'),
-          name: s.section_name,
-          questionCount: parseInt(s.question_count),
-          marks: parseInt(s.marks)
-        })),
-        studentInfo: {
-          name: session.user_id, // Will be filled by frontend
-          rollNumber: '',
-          admitCardNumber: '',
-          centerName: shiftInfo.center_name
-        }
-      };
-    } catch (err: any) {
-      throw new Error(err.message);
-    }
-  },
-
-  async saveExamAnswers(attemptId: string, userId: string, data: any): Promise<any> {
-    // Verify ownership
-    const session = await queryOne('SELECT * FROM online_exam_sessions WHERE id = $1 AND user_id = $2 LIMIT 1', [attemptId, userId]);
-    if (!session) {
-      throw new Error('Exam session not found');
-    }
-
-    const { answers, markedForReview, currentQuestionIndex, timeRemaining, violations } = data;
-    const now = new Date().toISOString();
-
-    await execute(
-      `UPDATE online_exam_sessions
-       SET draft_answers = $1::jsonb, last_answer_sync_at = $2, answers_synced_count = answers_synced_count + 1,
-           time_remaining_seconds = $3, violation_count = $4, updated_at = $2
-       WHERE id = $5`,
-      [JSON.stringify(answers), now, timeRemaining, violations, attemptId]
-    );
-
-    return { success: true, savedAt: now };
-  },
-
-  async submitExam(attemptId: string, userId: string, data: any): Promise<any> {
-    const session = await queryOne('SELECT * FROM online_exam_sessions WHERE id = $1 AND user_id = $2 LIMIT 1', [attemptId, userId]);
-    if (!session) {
-      throw new Error('Exam session not found');
-    }
-
-    const { answers, timeTaken, violations, autoSubmitted } = data;
-    const now = new Date().toISOString();
-    const endTime = new Date(now);
-    const startTime = new Date(session.exam_start_time || session.created_at);
-    const actualTimeTaken = timeTaken || Math.floor((endTime.getTime() - startTime.getTime()) / 1000);
-
-    // Calculate score
-    const quiz = await queryOne('SELECT * FROM quizzes WHERE course_id = (SELECT exam_id FROM exam_shifts WHERE id = $1) AND is_exam = true LIMIT 1', [session.exam_shift_id]);
-    if (!quiz) {
-      throw new Error('Quiz not found');
-    }
-
-    const questions = await query('SELECT * FROM questions WHERE quiz_id = $1', [quiz.id]);
-
-    let totalScore = 0;
-    let totalMarks = 0;
-    let correctAnswers = 0;
-    let wrongAnswers = 0;
-    let unanswered = 0;
-
-    questions.forEach((q: any) => {
-      totalMarks += q.marks || 1;
-      const correctAnswer = q.correct_answer;
-      const userAnswers = answers[q.id] || [];
-
-      if (userAnswers.length === 0) {
-        unanswered++;
-      } else if (Array.isArray(correctAnswer) ? correctAnswer.some((ca: any) => userAnswers.includes(ca)) : userAnswers.includes(correctAnswer)) {
-        correctAnswers++;
-        totalScore += q.marks || 1;
-      } else {
-        wrongAnswers++;
-        totalScore -= q.negative_marks || 0;
-      }
-    });
-
-    const percentage = totalMarks > 0 ? (totalScore / totalMarks) * 100 : 0;
-
-    // Create attempt record
-    const attemptIdNew = uuidv4();
-    await execute(
-      `INSERT INTO quiz_attempts (id, quiz_id, user_id, score, total_marks, percentage, time_spent_seconds, answers, started_at, completed_at, status, is_exam, exam_session_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, true, $12)`,
-      [attemptIdNew, quiz.id, userId, totalScore, totalMarks, percentage, actualTimeTaken, JSON.stringify(answers), startTime.toISOString(), now, autoSubmitted ? 'AUTO_SUBMITTED' : 'COMPLETED', attemptId]
-    );
-
-    // Update session
-    await execute(
-      `UPDATE online_exam_sessions
-       SET status = $1, exam_end_time = $2, time_remaining_seconds = 0, violation_count = $3,
-           auto_submitted = $4, auto_submit_reason = $5, updated_at = $2
-       WHERE id = $6`,
-      [autoSubmitted ? 'AUTO_SUBMITTED' : 'COMPLETED', now, violations, autoSubmitted, autoSubmitted ? 'Max violations reached' : 'Manual submit', attemptId]
-    );
-
-    // End exam session in exam_sessions table
-    await examSecurityDB.endExamSession(
-      (await queryOne('SELECT id FROM exam_sessions WHERE attempt_id = $1 LIMIT 1', [attemptId]))?.id || '',
-      autoSubmitted ? 'terminated' : 'completed',
-      autoSubmitted ? 'Auto-submitted due to max violations' : 'Completed by student'
-    );
-
-    // Log proctoring event
-    await examSecurityDB.logProctorEvent({
-      attemptId,
-      userId,
-      examId: session.exam_id,
-      eventType: autoSubmitted ? 'auto_submitted' : 'exam_completed',
-      severity: autoSubmitted ? 'critical' : 'info',
-      message: autoSubmitted ? 'Exam auto-submitted due to proctoring violations' : 'Exam submitted successfully',
-      violationCountAtEvent: violations,
-      timeElapsedSeconds: actualTimeTaken,
-      metadata: { score: totalScore, percentage, correctAnswers, wrongAnswers, unanswered }
-    });
-
-    return {
-      attemptId: attemptIdNew,
-      score: totalScore,
-      totalMarks,
-      percentage: Math.round(percentage * 100) / 100,
-      correctAnswers,
-      wrongAnswers,
-      unanswered,
-      timeTaken: actualTimeTaken,
-      autoSubmitted,
-      submittedAt: now
-    };
-  },
-
-  async saveProctoringEvents(attemptId: string, userId: string, events: any[]): Promise<void> {
-    for (const event of events) {
-      await examSecurityDB.logProctorEvent({
-        attemptId,
-        userId,
-        examId: event.examId || '',
-        eventType: event.type,
-        severity: event.severity || 'info',
-        message: event.message,
-        violationCountAtEvent: event.violationCountAtEvent,
-        timeElapsedSeconds: event.timeElapsedSeconds,
-        metadata: event.metadata
-      });
-    }
-  },
-
-  async getExamResult(attemptId: string, userId: string): Promise<any | null> {
-    const attempt = await queryOne(
-      `SELECT qa.*, q.title as quiz_title, c.title as course_title
-       FROM quiz_attempts qa
-       JOIN quizzes q ON q.id = qa.quiz_id
-       JOIN courses c ON c.id = q.course_id
-       WHERE qa.exam_session_id = $1 AND qa.user_id = $2 LIMIT 1`,
-      [attemptId, userId]
-    );
-
-    if (!attempt) return null;
-
-    // Get detailed breakdown - questions have correct_answer in JSONB
-    const answers = attempt.answers || {};
-    const questions = await query('SELECT * FROM questions WHERE quiz_id = $1', [attempt.quiz_id]);
-
-    const breakdown = questions.map((q: any) => {
-      const correctAnswer = q.correct_answer;
-      const userAnswers = answers[q.id] || [];
-      const isCorrect = userAnswers.length > 0 && (Array.isArray(correctAnswer) ? correctAnswer.some((ca: any) => userAnswers.includes(ca)) : userAnswers.includes(correctAnswer));
-      const isAnswered = userAnswers.length > 0;
-      const earnedMarks = isCorrect ? (q.marks || 1) : (isAnswered ? -(q.negative_marks || 0) : 0);
-
-      return {
-        questionId: q.id,
-        questionNumber: q.order_index,
-        questionText: q.question_text,
-        marks: q.marks || 1,
-        negativeMarks: q.negative_marks || 0,
-        userAnswer: userAnswers[0] || null,
-        correctAnswer: correctAnswer,
-        isCorrect,
-        isAnswered,
-        earnedMarks
-      };
-    });
-
-    return {
-      ...attempt,
-      breakdown
-    };
-  }
 };
 // ============================================
 // LIVE CLASS DATABASE LAYER
 // ============================================
 
+// The routes read camelCase fields and compare start/end times as ISO strings.
+const toLiveClass = (row: any) => row && Object.fromEntries(Object.entries(row).map(([key, value]) => [
+  key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()),
+  value instanceof Date ? value.toISOString() : value,
+]));
+
 // LIVE CLASS METHODS (extend lmsDB)
 const liveClassMethods = {
   async getLiveClassesByCourseId(courseId: string): Promise<any[]> {
-    return query('SELECT * FROM live_classes WHERE course_id = $1 ORDER BY start_time ASC', [courseId]);
+    return (await query('SELECT * FROM live_classes WHERE course_id = $1 ORDER BY start_time ASC', [courseId])).map(toLiveClass);
   },
 
+  async getLiveClassesForStaff(organizationId: string, courseId: string | null = null): Promise<any[]> {
+    return (await query(
+      `SELECT l.*, c.title AS course_title, c.instructor_id AS course_instructor_id, u.full_name AS instructor_name,
+          (SELECT COUNT(*) FROM live_class_registrations r WHERE r.live_class_id = l.id AND r.status = 'REGISTERED')::int AS registered_count
+        FROM live_classes l
+        JOIN courses c ON c.id = l.course_id
+        LEFT JOIN users u ON u.id = l.instructor_id
+        WHERE COALESCE(c.organization_id, 'default-org') = $1 AND ($2::text IS NULL OR l.course_id = $2)
+        ORDER BY l.start_time ASC`,
+      [organizationId, courseId]
+    )).map(toLiveClass);
+  },
   async getLiveClassesByCourseIds(courseIds: string[]): Promise<any[]> {
     if (!courseIds.length) return [];
     const placeholders = courseIds.map((_, i) => `$${i + 1}`).join(',');
-    return query(`SELECT * FROM live_classes WHERE course_id IN (${placeholders}) ORDER BY start_time ASC`, courseIds);
+    return (await query(`SELECT * FROM live_classes WHERE course_id IN (${placeholders}) ORDER BY start_time ASC`, courseIds)).map(toLiveClass);
   },
 
   async getLiveClassById(id: string): Promise<any | null> {
-    return queryOne('SELECT * FROM live_classes WHERE id = $1 LIMIT 1', [id]);
+    return toLiveClass(await queryOne('SELECT * FROM live_classes WHERE id = $1 LIMIT 1', [id]));
   },
 
   async createLiveClass(data: any): Promise<any> {
@@ -3786,7 +3247,7 @@ const liveClassMethods = {
         enable_polling, breakout_rooms, waiting_room, allow_download,
         notifications, tags, is_published, access_level, allowed_user_ids,
         created_by, created_at, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)`,
       [
         liveClass.id, liveClass.courseId, liveClass.title, liveClass.description || '',
         liveClass.startTime, liveClass.endTime, liveClass.instructorId || null,
@@ -3824,7 +3285,7 @@ const liveClassMethods = {
         else if (column === 'endTime') updates.push(`end_time = $${paramIndex}`);
         else if (column === 'isRecordable' || column === 'isRecorded' || column === 'enableChat' || column === 'enableQna' || column === 'enablePolling' || column === 'breakoutRooms' || column === 'waitingRoom' || column === 'allowDownload' || column === 'isPublished') updates.push(`${column} = $${paramIndex}`);
         else updates.push(`${column} = $${paramIndex}`);
-        values.push(value);
+        values.push(value !== null && typeof value === 'object' ? JSON.stringify(value) : value);
         paramIndex++;
       }
     }
@@ -3836,7 +3297,7 @@ const liveClassMethods = {
     values.push(id);
 
     await execute(`UPDATE live_classes SET ${updates.join(', ')} WHERE id = $${paramIndex + 1}`, values);
-    return queryOne('SELECT * FROM live_classes WHERE id = $1', [id]);
+    return toLiveClass(await queryOne('SELECT * FROM live_classes WHERE id = $1', [id]));
   },
 
   async deleteLiveClass(id: string): Promise<boolean> {
@@ -3860,7 +3321,7 @@ const liveClassMethods = {
   },
 
   async getLiveClassRegistration(userId: string, liveClassId: string): Promise<any | null> {
-    return queryOne('SELECT * FROM live_class_registrations WHERE user_id = $1 AND live_class_id = $2 LIMIT 1', [userId, liveClassId]);
+    return queryOne('SELECT * FROM live_class_registrations WHERE user_id = $1 AND live_class_id = $2 AND status = \'REGISTERED\' LIMIT 1', [userId, liveClassId]);
   },
 
   async createLiveClassRegistration(userId: string, liveClassId: string): Promise<any> {

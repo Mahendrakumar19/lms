@@ -1,15 +1,17 @@
 'use client';
 
+import './typography.css';
+import './components.css';
+
 import { useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
+import { LayoutGroup, motion, useReducedMotion } from 'motion/react';
 import {
   LayoutDashboard,
   Users,
   GraduationCap,
   BookOpen,
-  Layers,
-  PlayCircle,
   ShieldCheck,
   Building2,
   UserCheck,
@@ -18,19 +20,20 @@ import {
   AlertTriangle,
   ClipboardList,
   Globe,
+  Video,
   LogOut,
   ChevronLeft,
   ChevronRight,
   Menu,
   X,
   ExternalLink,
+  Search,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { lmsApi } from '@/services/api';
 import {
-  Badge,
   Avatar,
-  DropdownMenu,
+  Modal,
 } from '@/components/ui/design-system';
 
 interface NavItem {
@@ -38,6 +41,8 @@ interface NavItem {
   label: string;
   href: string;
   icon: React.ReactNode;
+  platformOnly?: boolean;
+  alternatePaths?: string[];
 }
 
 interface NavGroup {
@@ -61,14 +66,14 @@ const navGroups: NavGroup[] = [
     ],
   },
   {
-    label: 'CMS Content',
+    label: 'Learning Content',
     items: [
-      { key: 'courses', label: 'Courses', href: '/admin/courses', icon: <BookOpen className="w-4 h-4" /> },
-      { key: 'website', label: 'Website CMS', href: '/admin/website', icon: <Globe className="w-4 h-4" /> },
+      { key: 'courses', label: 'Courses', href: '/admin/courses', alternatePaths: ['/admin/sections', '/admin/lessons'], icon: <BookOpen className="w-4 h-4" /> },
+      { key: 'live-classes', label: 'Live Classes', href: '/admin/live-classes', icon: <Video className="w-4 h-4" /> },
     ],
   },
   {
-    label: 'Exams & Security',
+    label: 'Exam Operations',
     items: [
       { key: 'exams', label: 'Exams', href: '/admin/exams', icon: <ShieldCheck className="w-4 h-4" /> },
       { key: 'exam-security', label: 'Exam Security', href: '/admin/exam-security', icon: <ShieldCheck className="w-4 h-4" /> },
@@ -77,27 +82,34 @@ const navGroups: NavGroup[] = [
     ],
   },
   {
-    label: 'System',
+    label: 'Administration',
     items: [
-      { key: 'settings', label: 'Settings', href: '/admin/settings', icon: <Settings className="w-4 h-4" /> },
-      { key: 'toggles', label: 'Feature Toggles', href: '/admin/toggles', icon: <ToggleLeft className="w-4 h-4" /> },
-      { key: 'errors', label: 'Error Logs', href: '/admin/errors', icon: <AlertTriangle className="w-4 h-4" /> },
       { key: 'audit', label: 'Audit Trail', href: '/admin/audit', icon: <ClipboardList className="w-4 h-4" /> },
+    ],
+  },
+  {
+    label: 'Platform',
+    items: [
+      { key: 'website', label: 'Website CMS', href: '/admin/website', platformOnly: true, icon: <Globe className="w-4 h-4" /> },
+      { key: 'toggles', label: 'System Toggles', href: '/admin/toggles', platformOnly: true, icon: <ToggleLeft className="w-4 h-4" /> },
+      { key: 'settings', label: 'Settings', href: '/admin/settings', platformOnly: true, icon: <Settings className="w-4 h-4" /> },
+      { key: 'errors', label: 'Error Logs', href: '/admin/errors', platformOnly: true, icon: <AlertTriangle className="w-4 h-4" /> },
     ],
   },
 ];
 
-const allNavItems = navGroups.flatMap((g) => g.items);
-
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
+  const reduceMotion = useReducedMotion();
   const router = useRouter();
   const pathname = usePathname();
-  const { user, token, isLoading, isAuthenticated, initAuth, logout, clearAuth } = useAuthStore();
+  const { user, token, isLoading, isAuthenticated, initAuth, setUser, logout, clearAuth } = useAuthStore();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [mounted, setMounted] = useState(false);
+  const [jumpOpen, setJumpOpen] = useState(false);
+  const [jumpSearch, setJumpSearch] = useState('');
 
   const isLoginPage = pathname === '/admin';
 
@@ -120,7 +132,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         if (!res.success || res.data?.role !== 'admin') {
           clearAuth();
           router.push('/admin');
-        }
+        } else setUser(res.data);
       } catch {
         clearAuth();
         router.push('/admin');
@@ -129,12 +141,26 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       }
     };
     checkAuth();
-  }, [mounted, token, isLoading, isAuthenticated, router, clearAuth, isLoginPage]);
+  }, [mounted, token, isLoading, isAuthenticated, router, clearAuth, setUser, isLoginPage]);
 
   // Close mobile sidebar on route change
   useEffect(() => {
     setSidebarOpen(false);
+    setJumpOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    if (isLoginPage || !authChecked) return;
+    const handleShortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setJumpSearch('');
+        setJumpOpen(open => !open);
+      }
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [authChecked, isLoginPage]);
 
   if (isLoginPage) {
     return <>{children}</>;
@@ -153,10 +179,16 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     router.push('/admin');
   };
 
-  const currentNav = allNavItems.find((item) => pathname.startsWith(item.href)) || allNavItems[0];
+  const visibleGroups = navGroups.map(group => ({
+    ...group, items: group.items.filter(item => !item.platformOnly || user?.isSuperAdmin),
+  })).filter(group => group.items.length > 0);
+  const allNavItems = visibleGroups.flatMap(group => group.items);
+  const currentNav = allNavItems.find(item => [item.href, ...(item.alternatePaths ?? [])]
+    .some(path => pathname === path || pathname.startsWith(`${path}/`)));
+  const jumpResults = allNavItems.filter(item => item.label.toLowerCase().includes(jumpSearch.trim().toLowerCase()));
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="admin-typography min-h-screen bg-slate-50 flex">
       {/* Mobile sidebar overlay */}
       {sidebarOpen && (
         <div
@@ -170,7 +202,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       <aside
         className={`fixed inset-y-0 left-0 z-50 ${
           sidebarCollapsed ? 'w-[72px]' : 'w-64'
-        } bg-slate-900 text-white border-r border-slate-800 transform transition-all duration-200 ease-in-out flex flex-col ${
+        } bg-[#131835] text-white border-r border-indigo-950 transform motion-safe:transition-[width,transform,translate] motion-safe:duration-200 ease-in-out flex flex-col ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         } lg:translate-x-0`}
         aria-label="Admin navigation"
@@ -184,7 +216,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             {!sidebarCollapsed && (
               <div className="min-w-0">
                 <span className="font-bold text-sm text-white block leading-tight truncate">NG-LMS</span>
-                <span className="text-[10px] text-amber-400 uppercase tracking-widest font-semibold block">Admin Console</span>
+                <span className="admin-caption text-amber-400 uppercase tracking-wide font-semibold block">Admin Console</span>
               </div>
             )}
           </Link>
@@ -207,30 +239,34 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
         {/* Grouped Navigation */}
         <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto" role="navigation" aria-label="Admin sidebar">
-          {navGroups.map((group) => (
+          <LayoutGroup id="admin-navigation">
+          {visibleGroups.map((group) => (
             <div key={group.label}>
               {!sidebarCollapsed && (
-                <p className="px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+                <p className="admin-caption px-2.5 mb-1.5 font-semibold uppercase tracking-wide text-slate-400">
                   {group.label}
                 </p>
               )}
               <div className="space-y-0.5">
                 {group.items.map((item) => {
-                  const isActive = pathname.startsWith(item.href);
+                  const isActive = currentNav?.key === item.key;
                   return (
                     <Link
                       key={item.key}
                       href={item.href}
-                      className={`flex items-center ${
+                      className={`relative isolate flex items-center ${
                         sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-2.5'
-                      } py-2 rounded-lg text-xs font-medium transition-colors ${
+                      } py-2 rounded-lg text-sm font-medium transition-colors ${
                         isActive
-                          ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
-                          : 'text-slate-300 hover:bg-slate-800/80 hover:text-white border border-transparent'
+                          ? 'text-indigo-100'
+                          : 'text-slate-300 hover:bg-white/5 hover:text-white'
                       }`}
                       aria-current={isActive ? 'page' : undefined}
                       title={item.label}
                     >
+                      {isActive && <motion.span aria-hidden layoutId={reduceMotion ? undefined : 'active-page'}
+                        className="absolute inset-0 -z-10 rounded-lg border border-indigo-300/30 bg-indigo-500/25"
+                        transition={{ type: 'spring', stiffness: 420, damping: 36 }} />}
                       <span className="flex-shrink-0">{item.icon}</span>
                       {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                     </Link>
@@ -239,6 +275,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               </div>
             </div>
           ))}
+          </LayoutGroup>
         </nav>
 
         {/* User Footer */}
@@ -254,7 +291,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             {!sidebarCollapsed && (
               <div className="flex-1 min-w-0 text-left">
                 <p className="text-xs font-semibold text-white truncate">{user?.fullName || 'Administrator'}</p>
-                <p className="text-[10px] text-slate-400 truncate">{user?.email}</p>
+                <p className="admin-caption text-slate-400 truncate">{user?.email}</p>
               </div>
             )}
           </button>
@@ -275,7 +312,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
       {/* Main Content */}
       <main
-        className={`flex-1 min-w-0 min-h-screen transition-all duration-200 ${
+        className={`flex-1 min-w-0 min-h-screen motion-safe:transition-[margin] motion-safe:duration-200 ${
           sidebarCollapsed ? 'lg:ml-[72px]' : 'lg:ml-64'
         }`}
       >
@@ -292,7 +329,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             <div className="flex items-center gap-2 text-xs text-slate-500 min-w-0">
               <span className="font-medium text-slate-400 hidden sm:inline">Admin</span>
               <span className="text-slate-300 hidden sm:inline">/</span>
-              <span className="font-semibold text-slate-900 truncate">{currentNav.label}</span>
+              <span className="font-semibold text-slate-900 truncate">{currentNav?.label ?? 'Administration'}</span>
             </div>
           </div>
 
@@ -305,15 +342,30 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               View Website
               <ExternalLink className="w-3.5 h-3.5" />
             </Link>
-            <Badge variant="success" size="sm" dot className="hidden sm:inline-flex">
-              Live
-            </Badge>
+            <button type="button" onClick={() => { setJumpSearch(''); setJumpOpen(true); }}
+              aria-label="Find an admin page" aria-keyshortcuts="Control+k Meta+k"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 motion-safe:transition-colors">
+              <Search className="size-4" /><span className="hidden sm:inline">Find a page</span>
+            </button>
           </div>
         </header>
 
         {/* Page Content */}
-        <div className="py-6">{children}</div>
+        <div className="admin-content">{children}</div>
       </main>
+      <Modal open={jumpOpen} onClose={() => setJumpOpen(false)} title="Find an admin page">
+        <input data-dialog-initial-focus aria-label="Search admin pages" value={jumpSearch} onChange={event => setJumpSearch(event.target.value)}
+          placeholder="Search pages" className="mb-3 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-blue-600" />
+        <ul className="max-h-72 space-y-1 overflow-auto" aria-label="Matching pages">
+          {jumpResults.map(item => (
+            <li key={item.key}><Link href={item.href} onClick={() => setJumpOpen(false)}
+              className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-blue-600">
+              {item.icon}{item.label}
+            </Link></li>
+          ))}
+        </ul>
+        {jumpResults.length === 0 && <p className="text-sm text-slate-600">No matching pages.</p>}
+      </Modal>
     </div>
   );
 }

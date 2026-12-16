@@ -1,374 +1,345 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import {
-  Plus,
-  Trash2,
-  Upload,
-  FileText,
-  ExternalLink,
-  Check,
-  ShieldCheck,
-} from 'lucide-react';
-import { adminApi } from '@/services/api';
-import {
-  Container,
-  Card,
-  Badge,
-  Button,
-  Input,
-  Select,
-  Textarea,
-  Modal,
-  Alert,
-  LoadingState,
-  PageHeader,
-} from '@/components/ui/design-system';
+import { motion, useReducedMotion } from 'motion/react';
+import { ArrowUpRight, CalendarClock, ClipboardList, FileUp, Plus, RefreshCw, Search, Trash2, Users } from 'lucide-react';
+import { adminApi, lmsApi } from '@/services/api';
+import { Alert, Badge, Button, Input, Modal, Select, Textarea } from '@/components/ui/design-system';
 
-const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api';
+type Exam = { id: string; title: string; type: string; duration?: string; isPublished: boolean };
+type Question = { questionText: string; options: string[]; correctAnswerIndex: number };
+type Operations = {
+  candidates: number;
+  quizzes: { id: string; title: string; published: boolean; questionCount: number }[];
+  schedules: { id: string; startDate: string | null; endDate: string | null; enabled: boolean }[];
+};
+type Dialog = 'create' | 'quiz' | 'import' | 'schedule' | 'delete';
+
+const examTypes = [
+  { value: 'exam', label: 'Exam' },
+  { value: 'entrance_exam', label: 'Entrance exam' },
+  { value: 'test_series', label: 'Test series' }
+];
+const newExam = { title: '', type: 'exam', duration: '180 mins', price: 0, description: '', isPublished: false };
+const dateFormat = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+const formatDate = (value: string | null) => value ? dateFormat.format(new Date(value)) : 'Unset';
 
 export default function AdminExamsPage() {
-  const [exams, setExams] = useState<any[]>([]);
+  const reduceMotion = useReducedMotion();
+  const [exams, setExams] = useState<Exam[]>([]);
+  const [selectedId, setSelectedId] = useState('');
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('');
+  const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-
-  // Create Exam Modal
-  const [createOpen, setCreateOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({
-    title: '',
-    type: 'exam',
-    duration: '180 mins',
-    price: 0,
-    description: '',
-    isPublished: true,
-  });
-
-  // Question Extractor Modal
-  const [extractOpen, setExtractOpen] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [loadedOperations, setLoadedOperations] = useState<{ examId: string; data: Operations }>();
+  const [operationsError, setOperationsError] = useState('');
+  const [dialog, setDialog] = useState<Dialog>();
+  const [dialogError, setDialogError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState(newExam);
+  const [windowTimes, setWindowTimes] = useState({ start: '', end: '', instructions: '' });
+  const [file, setFile] = useState<File>();
   const [rawText, setRawText] = useState('');
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [extracted, setExtracted] = useState<any[]>([]);
-  const [extracting, setExtracting] = useState(false);
-  const [targetQuizId, setTargetQuizId] = useState('');
-  const [shuffleSet, setShuffleSet] = useState(false);
+  const [questions, setQuestions] = useState<Question[]>([]);
+  const [quizId, setQuizId] = useState('');
+  const [shuffle, setShuffle] = useState(false);
+
+  const filtered = exams.filter(exam =>
+    exam.title.toLowerCase().includes(search.trim().toLowerCase()) &&
+    (!status || exam.isPublished === (status === 'published'))
+  );
+  const selected = filtered.find(exam => exam.id === selectedId) ?? filtered[0];
+  const currentId = selected?.id;
+  const operations = loadedOperations?.examId === currentId ? loadedOperations?.data : undefined;
 
   useEffect(() => {
-    loadExams();
-  }, []);
-
-  const loadExams = async () => {
+    let active = true;
     setLoading(true);
-    setError(null);
-    try {
-      const res = await adminApi.getCourses();
-      const list = Array.isArray(res?.data) ? res.data.filter((c: any) => c.type !== 'course') : [];
-      setExams(list);
-    } catch (e: any) {
-      setError(e.message || 'Failed to load exams');
-    } finally {
-      setLoading(false);
-    }
-  };
+    setError('');
+    adminApi.getCourses(true).then(({ data }) => {
+      if (active) setExams(data.filter((exam: Exam) => examTypes.some(type => type.value === exam.type)));
+    }).catch(() => {
+      if (active) setError('Could not load the exam list. Refresh to try again.');
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [refresh]);
 
-  const notify = (msg: string) => {
-    setSuccess(msg);
-    setTimeout(() => setSuccess(null), 3500);
-  };
-
-  const handleCreateExam = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!form.title.trim()) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const slug = form.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
-      await adminApi.createCourse({
-        ...form,
-        slug: `${slug}-${Date.now().toString(36)}`,
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoadedOperations(undefined);
+    setOperationsError('');
+    if (currentId) {
+      adminApi.getExamOperations(currentId, controller.signal).then(({ data }) => {
+        if (!controller.signal.aborted) setLoadedOperations({ examId: currentId, data });
+      }).catch((err: Error) => {
+        if (!controller.signal.aborted) setOperationsError(err.message || 'Could not load exam operations.');
       });
-      setCreateOpen(false);
-      setForm({ title: '', type: 'exam', duration: '180 mins', price: 0, description: '', isPublished: true });
-      notify('Exam created successfully');
-      await loadExams();
-    } catch (e: any) {
-      setError(e.message || 'Failed to create exam');
-    } finally {
-      setSaving(false);
     }
-  };
+    return () => controller.abort();
+  }, [currentId, refresh]);
 
-  const handleDeleteExam = async (id: string, title: string) => {
-    if (!confirm(`Delete exam "${title}"?`)) return;
-    try {
-      await adminApi.deleteCourse(id);
-      notify(`Deleted "${title}"`);
-      await loadExams();
-    } catch (e: any) {
-      setError(e.message || 'Failed to delete exam');
-    }
-  };
-
-  const handleExtract = async () => {
-    setExtracting(true);
-    setError(null);
-    try {
-      const token = localStorage.getItem('token');
-      let res: Response;
-      if (selectedFile) {
-        const fd = new FormData();
-        fd.append('file', selectedFile);
-        res = await fetch(`${API_BASE}/exams/extract-questions`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-          body: fd,
-        });
-      } else {
-        res = await fetch(`${API_BASE}/exams/extract-questions`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ text: rawText }),
-        });
-      }
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || 'Extraction failed');
-      setExtracted(data.data?.questions || []);
-      notify(`Extracted ${data.data?.totalExtracted || 0} questions`);
-    } catch (e: any) {
-      setError(e.message || 'Failed to extract questions');
-    } finally {
-      setExtracting(false);
-    }
-  };
-
-  const handleImportSet = async () => {
-    if (!targetQuizId.trim() || extracted.length === 0) {
-      setError('Enter a target Quiz ID and extract questions first');
-      return;
-    }
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/exams/import-set`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          quizId: targetQuizId.trim(),
-          questions: extracted,
-          shuffle: shuffleSet,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || 'Import failed');
-      notify(data.message || 'Questions imported');
-      setExtractOpen(false);
-      setExtracted([]);
-      setRawText('');
-      setSelectedFile(null);
-    } catch (e: any) {
-      setError(e.message || 'Failed to import set');
-    }
-  };
-
-  if (loading) {
-    return (
-      <Container>
-        <LoadingState message="Loading isolated exams..." />
-      </Container>
-    );
+  function openDialog(next: Dialog) {
+    setDialogError('');
+    setForm(newExam);
+    setWindowTimes({ start: '', end: '', instructions: '' });
+    setRawText('');
+    setFile(undefined);
+    setQuestions([]);
+    setQuizId(operations?.quizzes[0]?.id ?? '');
+    setShuffle(false);
+    setDialog(next);
   }
 
+  async function runAction(action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setDialogError('');
+    try { await action(); }
+    catch (err) { setDialogError(err instanceof Error ? err.message : 'This action could not be completed.'); }
+    finally { setBusy(false); }
+  }
+
+  function complete(message: string) {
+    setDialog(undefined);
+    setNotice(message);
+    setRefresh(value => value + 1);
+  }
+
+  function saveExam(event: FormEvent) {
+    event.preventDefault();
+    void runAction(async () => {
+      const title = form.title.trim();
+      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80) || 'exam';
+      const { data } = await adminApi.createCourse({ ...form, title, slug: `${slug}-${Date.now().toString(36)}` });
+      setSearch('');
+      setStatus('');
+      setSelectedId(data.id);
+      complete('Exam draft created.');
+    });
+  }
+
+  function scheduleExam(event: FormEvent) {
+    event.preventDefault();
+    if (!currentId) return;
+    void runAction(async () => {
+      const start = new Date(windowTimes.start);
+      const end = new Date(windowTimes.end);
+      if (end.getTime() <= start.getTime()) throw new Error('End time must be after start time.');
+      await lmsApi.scheduleExam(currentId, {
+        startDate: start.toISOString(), endDate: end.toISOString(), instructions: windowTimes.instructions, live: true
+      });
+      complete('Exam session scheduled.');
+    });
+  }
+
+  function createQuiz(event: FormEvent) {
+    event.preventDefault();
+    if (!currentId) return;
+    void runAction(async () => {
+      await adminApi.createExamQuiz(currentId, form.title.trim());
+      complete('Quiz draft created. Import its question set to prepare it for publication.');
+    });
+  }
+
+  async function publish(action: () => Promise<unknown>, message: string) {
+    if (busy) return;
+    setBusy(true);
+    setOperationsError('');
+    try { await action(); complete(message); }
+    catch (err) { setOperationsError(err instanceof Error ? err.message : 'Could not publish.'); }
+    finally { setBusy(false); }
+  }
+
+  function extractQuestions() {
+    void runAction(async () => {
+      const body = file ? new FormData() : JSON.stringify({ text: rawText });
+      if (body instanceof FormData && file) body.append('file', file);
+      const { data } = await adminApi.extractQuestions(body);
+      setQuestions(data.questions);
+      if (!data.questions.length) throw new Error('No questions were found. Check the file format or answer markers.');
+    });
+  }
+
+  const dateNow = Date.now();
+  const publishedQuizzes = operations?.quizzes.filter(quiz => quiz.published).length ?? 0;
+
   return (
-    <Container>
-      <PageHeader
-        title="Exam Conduct & Question Sets"
-        description="Create and manage isolated exams, entrance tests, and extract question sets from files."
-        action={
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => setExtractOpen(true)}>
-              <Upload className="w-4 h-4 mr-1.5" />
-              Extract Questions
-            </Button>
-            <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus className="w-4 h-4 mr-1.5" />
-              New Exam
-            </Button>
-          </div>
-        }
-      />
-
-      {error && <Alert variant="danger" className="mb-4">{error}</Alert>}
-      {success && <Alert variant="success" className="mb-4">{success}</Alert>}
-
-      {exams.length === 0 ? (
-        <Card className="p-12 text-center">
-          <ShieldCheck className="w-10 h-10 text-blue-600 mx-auto mb-3" />
-          <p className="text-sm font-semibold text-slate-800 mb-1">No exams created yet</p>
-          <p className="text-xs text-slate-500 mb-4">
-            Create your first isolated exam or entrance test to configure test centers, invigilators, and question sets.
-          </p>
-          <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="w-4 h-4 mr-1.5" />
-            Create First Exam
-          </Button>
-        </Card>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {exams.map((exam) => (
-            <Card key={exam.id} className="p-5 flex flex-col justify-between">
-              <div>
-                <div className="flex items-start justify-between gap-2 mb-2">
-                  <Badge variant="info">{exam.type}</Badge>
-                  <Badge variant={exam.isPublished ? 'success' : 'default'}>
-                    {exam.isPublished ? 'Published' : 'Draft'}
-                  </Badge>
-                </div>
-                <h3 className="text-base font-bold text-slate-900 mb-1">{exam.title}</h3>
-                <p className="text-xs text-slate-500 line-clamp-2 mb-3">{exam.description || 'No description'}</p>
-                <div className="text-xs text-slate-600 flex items-center justify-between">
-                  <span>Duration: {exam.duration || 'N/A'}</span>
-                  <span className="font-semibold text-slate-900">
-                    {exam.price > 0 ? `₹${exam.price}` : 'Free'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 mt-4 pt-3 border-t border-slate-100">
-                <Link
-                  href={`/admin/courses/${exam.id}`}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  Manage Exam
-                </Link>
-                <button
-                  onClick={() => handleDeleteExam(exam.id, exam.title)}
-                  className="p-1.5 rounded-lg text-red-600 hover:bg-red-50"
-                  title="Delete Exam"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </Card>
-          ))}
+    <motion.div initial={reduceMotion ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: reduceMotion ? 0 : 0.22 }} className="admin-page space-y-5">
+      <header data-ui-page-header className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1>Exam operations</h1>
+          <p className="mt-1 max-w-xl text-sm text-slate-500">Prepare question sets, schedule sessions, and check candidate enrollment.</p>
         </div>
-      )}
+        <Button type="button" variant="primary" onClick={() => openDialog('create')}><Plus className="mr-2 size-4" /> New exam</Button>
+      </header>
 
-      {/* Create Exam Modal */}
-      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Create New Isolated Exam">
-        <form onSubmit={handleCreateExam} className="space-y-4">
-          <Input
-            label="Exam Name *"
-            value={form.title}
-            onChange={(e) => setForm({ ...form, title: e.target.value })}
-            placeholder="e.g. All India Mock Test 2026"
-            required
-          />
-          <div className="grid grid-cols-2 gap-4">
-            <Select
-              label="Exam Type"
-              value={form.type}
-              onChange={(e) => setForm({ ...form, type: e.target.value })}
-              options={[
-                { value: 'exam', label: 'Exam' },
-                { value: 'entrance_exam', label: 'Entrance Exam' },
-                { value: 'test_series', label: 'Test Series' },
-              ]}
-            />
-            <Input
-              label="Duration"
-              value={form.duration}
-              onChange={(e) => setForm({ ...form, duration: e.target.value })}
-            />
-          </div>
-          <Input
-            label="Fee (₹)"
-            type="number"
-            value={form.price}
-            onChange={(e) => setForm({ ...form, price: parseFloat(e.target.value) || 0 })}
-          />
-          <Textarea
-            label="Description"
-            value={form.description}
-            onChange={(e) => setForm({ ...form, description: e.target.value })}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" disabled={saving}>
-              {saving ? 'Creating...' : 'Create Exam'}
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Extract Questions Modal */}
-      <Modal open={extractOpen} onClose={() => setExtractOpen(false)} title="Extract Questions & Create Set">
-        <div className="space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Upload Question File (.pdf, .docx, .txt, .csv, .json)
-            </label>
-            <input
-              type="file"
-              accept=".txt,.csv,.json,.md,.pdf,.docx"
-              onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
-              className="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-blue-50 file:text-blue-700 file:font-semibold"
-            />
-          </div>
-
-          <Textarea
-            label="Or Paste Questions Text (1. Question / A) ... / Answer: A)"
-            rows={5}
-            value={rawText}
-            onChange={(e) => setRawText(e.target.value)}
-            placeholder={'1. What is the capital of India?\nA) Mumbai\nB) New Delhi\nC) Kolkata\nD) Chennai\nAnswer: B'}
-          />
-
-          <div className="flex justify-end">
-            <Button type="button" variant="primary" size="sm" onClick={handleExtract} disabled={extracting}>
-              <FileText className="w-4 h-4 mr-1.5" />
-              {extracting ? 'Extracting...' : 'Extract & Map Answers'}
-            </Button>
-          </div>
-
-          {extracted.length > 0 && (
-            <div className="border-t border-slate-200 pt-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-emerald-700 flex items-center gap-1">
-                  <Check className="w-4 h-4" />
-                  {extracted.length} Questions Extracted
-                </span>
-                <label className="flex items-center gap-1.5 text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={shuffleSet}
-                    onChange={(e) => setShuffleSet(e.target.checked)}
-                  />
-                  Shuffle Set
-                </label>
-              </div>
-              <Input
-                label="Target Quiz ID"
-                value={targetQuizId}
-                onChange={(e) => setTargetQuizId(e.target.value)}
-                placeholder="Enter Quiz ID to import into"
-              />
-              <Button type="button" variant="primary" size="sm" onClick={handleImportSet}>
-                Import {extracted.length} Questions
+      {error && <Alert variant="danger">{error}</Alert>}
+      {notice && <div role="status"><Alert variant="success">{notice}</Alert></div>}
+      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+        <section aria-labelledby="exam-list" className="admin-panel overflow-hidden border">
+          <div className="space-y-3 border-b border-slate-100 p-4 sm:p-5">
+            <div className="flex items-center justify-between gap-3">
+              <h2 id="exam-list" className="font-semibold text-slate-900">Exams <span className="ml-1 text-sm font-normal text-slate-500">{filtered.length}</span></h2>
+              <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => setRefresh(value => value + 1)}>
+                <RefreshCw className="mr-1.5 size-4 motion-safe:transition-transform" /> Refresh
               </Button>
             </div>
-          )}
-        </div>
+            <div className="grid grid-cols-[1fr_auto] gap-2">
+              <div className="relative min-w-0">
+                <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+                <input aria-label="Search exams" placeholder="Search exams" value={search} onChange={event => setSearch(event.target.value)}
+                  className="w-full rounded-xl border border-slate-300 py-2 pl-9 pr-3 text-sm focus-visible:outline-2 focus-visible:outline-blue-600" />
+              </div>
+              <select aria-label="Filter exam status" value={status} onChange={event => setStatus(event.target.value)}
+                className="rounded-xl border border-slate-300 bg-white px-2 text-sm text-slate-700">
+                <option value="">All statuses</option><option value="published">Published</option><option value="draft">Draft</option>
+              </select>
+            </div>
+          </div>
+          {loading && <p role="status" className="p-5 text-sm text-slate-500">Loading exams…</p>}
+          {!loading && !filtered.length && <p className="p-5 text-sm text-slate-500">{exams.length ? 'No exams match your filters.' : 'Create an exam to get started.'}</p>}
+          <ul className="divide-y divide-slate-100">
+            {filtered.map(exam => (
+              <li key={exam.id}>
+                <button type="button" aria-pressed={exam.id === currentId} onClick={() => setSelectedId(exam.id)}
+                  className="flex w-full items-center justify-between gap-3 border-l-4 border-transparent px-4 py-3.5 text-left hover:bg-slate-50 aria-pressed:border-blue-600 aria-pressed:bg-blue-50 motion-safe:transition-colors">
+                  <span className="min-w-0">
+                    <span className="block break-words text-sm font-semibold text-slate-900">{exam.title}</span>
+                    <span className="mt-1 block text-xs text-slate-600">{examTypes.find(type => type.value === exam.type)?.label}{exam.duration ? ` · ${exam.duration}` : ''}</span>
+                  </span>
+                  <Badge variant={exam.isPublished ? 'success' : 'default'}>{exam.isPublished ? 'Published' : 'Draft'}</Badge>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        {selected && <motion.section key={selected.id} initial={reduceMotion ? false : { opacity: 0, x: 5 }} animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: reduceMotion ? 0 : 0.18 }} aria-labelledby="selected-exam" className="admin-panel admin-panel-padded space-y-5 border">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <h2 id="selected-exam" className="text-slate-900">{selected.title}</h2>
+            <Link href={`/admin/courses/${encodeURIComponent(selected.id)}`} className="inline-flex items-center gap-1 text-sm font-semibold text-blue-700 hover:underline">Course builder <ArrowUpRight className="size-4" /></Link>
+          </div>
+          {operationsError && <Alert variant="danger">{operationsError}</Alert>}
+          {!operations && !operationsError && <p role="status" className="text-sm text-slate-500">Loading exam details…</p>}
+          {operations && <>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-xl bg-slate-50 p-3">
+                <Users className="mb-2 size-4 text-blue-700" />
+                <p className="text-sm text-slate-600">Active enrollments</p>
+                <p className="text-2xl font-semibold tabular-nums text-slate-950">{operations.candidates.toLocaleString('en-IN')}</p>
+              </div>
+              <div className="rounded-xl bg-slate-50 p-3">
+                <ClipboardList className="mb-2 size-4 text-blue-700" />
+                <p className="text-sm text-slate-600">Published quizzes</p>
+                <p className="text-2xl font-semibold tabular-nums text-slate-950">{publishedQuizzes} <span className="text-sm font-normal text-slate-500">/ {operations.quizzes.length}</span></p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="primary" size="sm" onClick={() => openDialog('schedule')} disabled={!selected.isPublished || !publishedQuizzes}>
+                <CalendarClock className="mr-1.5 size-4" /> Schedule session
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => openDialog('import')} disabled={!operations.quizzes.length}>
+                <FileUp className="mr-1.5 size-4" /> Import questions
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => openDialog('quiz')}><Plus className="mr-1.5 size-4" /> New quiz</Button>
+              {!selected.isPublished && <Button type="button" variant="outline" size="sm" disabled={busy || !publishedQuizzes}
+                onClick={() => void publish(() => adminApi.publishCourse(selected.id), 'Exam published.')}>Publish exam</Button>}
+            </div>
+            {(!selected.isPublished || !publishedQuizzes) && <p className="text-sm text-slate-600">Publish the exam and at least one quiz to schedule a session.</p>}
+            {operations.quizzes.length > 0 && <div>
+              <h3 className="admin-subheading mb-2 text-slate-900">Quizzes</h3>
+              <ul className="divide-y divide-slate-100">
+                {operations.quizzes.map(quiz => <li key={quiz.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <span className="text-sm text-slate-900">{quiz.title} <span className="ml-1 text-xs text-slate-600">{quiz.questionCount} questions</span></span>
+                  {quiz.published ? <Badge variant="success">Published</Badge> : <Button type="button" variant="outline" size="sm"
+                    disabled={busy || !quiz.questionCount} onClick={() => void publish(() => adminApi.publishExamQuiz(quiz.id), 'Quiz published.')}>Publish quiz</Button>}
+                </li>)}
+              </ul>
+            </div>}
+            <div>
+              <h3 className="admin-subheading mb-2 text-slate-900">Session windows</h3>
+              {operations.schedules.length ? <ul className="divide-y divide-slate-100 text-sm">
+                {operations.schedules.map(session => {
+                  const closed = session.endDate && Date.parse(session.endDate) <= dateNow;
+                  const upcoming = session.startDate && Date.parse(session.startDate) > dateNow;
+                  const label = !session.enabled ? 'Disabled' : closed ? 'Ended' : upcoming ? 'Upcoming' : 'Open';
+                  return <li key={session.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <span className="text-slate-700">{formatDate(session.startDate)} – {formatDate(session.endDate)}</span>
+                    <Badge variant={label === 'Open' ? 'success' : 'default'}>{label}</Badge>
+                  </li>;
+                })}
+              </ul> : <p className="text-sm text-slate-600">No sessions scheduled.</p>}
+            </div>
+          </>}
+          <div className="border-t border-slate-100 pt-3">
+            <Button type="button" variant="ghost" size="sm" className="text-red-700" onClick={() => openDialog('delete')}><Trash2 className="mr-1.5 size-4" /> Delete exam</Button>
+          </div>
+        </motion.section>}
+      </div>
+
+      <Modal open={Boolean(dialog)} onClose={() => { if (!busy) setDialog(undefined); }}
+        title={dialog === 'create' ? 'New exam draft' : dialog === 'quiz' ? 'New quiz draft' : dialog === 'schedule' ? 'Schedule a session' : dialog === 'import' ? 'Import questions' : 'Delete exam'}>
+        {dialogError && <div role="alert" className="mb-3"><Alert variant="danger">{dialogError}</Alert></div>}
+        {dialog === 'create' && <form className="space-y-3" onSubmit={saveExam}>
+          <Input label="Exam name" required maxLength={255} value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} />
+          <Select label="Exam type" options={examTypes} value={form.type} onChange={event => setForm({ ...form, type: event.target.value })} />
+          <Input label="Duration" value={form.duration} onChange={event => setForm({ ...form, duration: event.target.value })} />
+          <Input label="Fee (INR)" min={0} step="0.01" type="number" value={form.price} onChange={event => setForm({ ...form, price: Number(event.target.value) })} />
+          <Textarea label="Description" value={form.description} onChange={event => setForm({ ...form, description: event.target.value })} />
+          <Button variant="primary" type="submit" disabled={busy || !form.title.trim()}>{busy ? 'Creating…' : 'Create draft'}</Button>
+        </form>}
+        {dialog === 'quiz' && <form className="space-y-3" onSubmit={createQuiz}>
+          <Input label="Quiz title" required maxLength={255} value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} />
+          <Button type="submit" variant="primary" disabled={busy || !form.title.trim()}>{busy ? 'Creating…' : 'Create quiz draft'}</Button>
+        </form>}
+        {dialog === 'schedule' && <form className="space-y-3" onSubmit={scheduleExam}>
+          <p className="text-sm text-slate-600">{selected?.title} · Times use {Intl.DateTimeFormat().resolvedOptions().timeZone}.</p>
+          <Input label="Start time" type="datetime-local" required value={windowTimes.start} onChange={event => setWindowTimes({ ...windowTimes, start: event.target.value })} />
+          <Input label="End time" type="datetime-local" required min={windowTimes.start} value={windowTimes.end} onChange={event => setWindowTimes({ ...windowTimes, end: event.target.value })} />
+          <Textarea label="Instructions for students" maxLength={4000} value={windowTimes.instructions} onChange={event => setWindowTimes({ ...windowTimes, instructions: event.target.value })} />
+          <Button variant="primary" type="submit" disabled={busy}>{busy ? 'Scheduling…' : 'Schedule session'}</Button>
+        </form>}
+        {dialog === 'import' && <div className="space-y-3">
+          <Select label="Target quiz" options={operations?.quizzes.map(quiz => ({ value: quiz.id, label: quiz.title })) ?? []}
+            value={quizId} onChange={event => setQuizId(event.target.value)} />
+          <Input label="Question file" type="file" accept=".txt,.csv,.json,.md,.pdf,.docx" onChange={event => { setFile(event.target.files?.[0]); setQuestions([]); }} />
+          <Textarea label="Or paste questions and answer markers" rows={4} disabled={Boolean(file)} value={rawText}
+            onChange={event => { setRawText(event.target.value); setQuestions([]); }} />
+          <Button type="button" variant="outline" size="sm" disabled={busy || (!file && !rawText.trim())} onClick={extractQuestions}>Preview questions</Button>
+          {questions.length > 0 && <>
+            <div className="max-h-48 overflow-auto rounded-xl border border-slate-200 p-3">
+              <ol className="list-decimal space-y-2 pl-5 text-sm">
+                {questions.map((question, index) => <li key={index}>{question.questionText}
+                  <p className="text-xs text-slate-600">Answer · {question.options[question.correctAnswerIndex] ?? 'Invalid option'}</p>
+                </li>)}
+              </ol>
+            </div>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={shuffle} onChange={event => setShuffle(event.target.checked)} /> Shuffle question order</label>
+            <Button type="button" variant="primary" disabled={busy || !quizId || questions.length > 500}
+              onClick={() => void runAction(async () => {
+                await adminApi.importQuestions({ quizId, questions, shuffle });
+                complete(`Imported ${questions.length} questions.`);
+              })}>Import {questions.length} questions</Button>
+            {questions.length > 500 && <p className="text-sm text-slate-600">Import at most 500 questions at a time.</p>}
+          </>}
+        </div>}
+        {dialog === 'delete' && <div className="space-y-4">
+          <p className="text-sm text-slate-700">Permanently delete {selected?.title} and its related course data?</p>
+          <Button type="button" variant="danger" disabled={busy || !currentId}
+            onClick={() => void runAction(async () => {
+              await adminApi.deleteCourse(currentId!);
+              complete('Exam deleted.');
+            })}>{busy ? 'Deleting…' : 'Delete exam'}</Button>
+        </div>}
       </Modal>
-    </Container>
+    </motion.div>
   );
 }

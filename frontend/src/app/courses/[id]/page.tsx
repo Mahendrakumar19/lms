@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
+import Script from 'next/script';
 import { lmsApi } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
 import SiteHeader from '@/components/layout/SiteHeader';
@@ -18,6 +19,7 @@ export default function CourseDetailPage() {
   const [isEnrolled, setIsEnrolled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [enrolling, setEnrolling] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
 
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
 
@@ -60,27 +62,45 @@ export default function CourseDetailPage() {
     }
 
     setEnrolling(true);
+    setCheckoutError('');
+    let checkoutOpened = false;
+    const openCourse = () => {
+      setIsEnrolled(true);
+      router.push(`/student/course/${courseId}`);
+    };
     try {
-      // 1. Initiate Razorpay order from backend
-      const orderRes = await lmsApi.createOrder({ courseId });
-      if (orderRes.success && orderRes.order_id) {
-        // Direct simulation / checkout verification
-        const verifyRes = await lmsApi.verifyPayment({
-          razorpay_order_id: orderRes.order_id,
-          razorpay_payment_id: `pay_sim_${Date.now()}`,
-          courseId
-        });
-
-        if (verifyRes.success) {
-          setIsEnrolled(true);
-          router.push(`/student/course/${courseId}`);
-        }
+      if (course.priceInPaise === 0) {
+        await lmsApi.enrollInFreeCourse(course.id);
+        openCourse();
+        return;
       }
+      if (course.priceInPaise === null) throw new Error('Online enrollment is unavailable for this course.');
+      if (typeof window.Razorpay !== 'function') throw new Error('Checkout is unavailable. Reload the page to try again.');
+      const { data: order } = await lmsApi.createOrder({ courseId: course.id });
+      const checkout = new window.Razorpay({
+        key: order.key,
+        order_id: order.id,
+        amount: order.amount,
+        currency: order.currency,
+        name: course.title,
+        modal: { ondismiss: () => setEnrolling(false) },
+        handler: async (payment: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
+          try {
+            await lmsApi.verifyPayment({ ...payment, courseId: course.id });
+            openCourse();
+          } catch {
+            setCheckoutError('Payment confirmation is pending. Refresh the course page to check your enrollment before paying again.');
+          } finally {
+            setEnrolling(false);
+          }
+        }
+      });
+      checkout.open();
+      checkoutOpened = true;
     } catch (e: any) {
-      console.error('Enrollment error', e);
-      alert(e.message || 'Payment initiation failed.');
+      setCheckoutError(e.message || 'Could not start enrollment.');
     } finally {
-      setEnrolling(false);
+      if (!checkoutOpened) setEnrolling(false);
     }
   };
 
@@ -112,10 +132,12 @@ export default function CourseDetailPage() {
 
   return (
     <div className="min-h-screen bg-white text-black flex flex-col">
+      {course.priceInPaise > 0 && <Script src="https://checkout.razorpay.com/v1/checkout.js" />}
       <SiteHeader />
 
       {/* Main Details */}
       <main className="max-w-7xl w-full mx-auto px-6 py-10 flex-1 space-y-10">
+        {checkoutError && <p role="alert" className="text-sm text-red-700">{checkoutError}</p>}
         <div className="flex items-center justify-between">
           <Link href="/courses" className="text-xs font-semibold text-slate-500 hover:text-blue-600 transition-colors">
             &larr; Back to Catalog

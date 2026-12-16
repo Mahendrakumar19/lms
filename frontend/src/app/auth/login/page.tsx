@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import AuthPanel from '@/components/layout/AuthPanel';
 import { Eye, EyeOff } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { lmsApi } from '@/services/api';
@@ -49,32 +50,23 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50">
+    <div className="flex min-h-screen flex-col bg-[#eef0f8]">
       <SiteHeader />
-      <main className="flex-1 flex flex-col justify-center px-4 py-12">
-      <div className="sm:mx-auto sm:w-full sm:max-w-md text-center mb-8">
-        <div className="inline-flex h-12 w-12 rounded-xl bg-gradient-to-tr from-blue-700 to-indigo-600 items-center justify-center text-white font-black text-xl shadow-md mb-4">
-          NG
-        </div>
-        <h2 className="text-2xl font-extrabold text-slate-900 tracking-tight">Sign in to NG-LMS Pro</h2>
-        <p className="mt-1 text-sm text-slate-600">Enter your credentials to access the examination portal</p>
-      </div>
-
-      <div className="sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="bg-white py-8 px-8 shadow-sm border border-slate-200 rounded-2xl">
+      <main className="grid flex-1 place-items-center px-4 py-10">
+        <AuthPanel>
           {error && (
-            <div className="mb-6 p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium">
+            <div role="alert" className="mb-6 p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium">
               {error}
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-5">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
+              <label htmlFor="login-email" className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
                 Email Address
               </label>
               <input
-                type="email"
+                type="email" id="login-email" autoComplete="username"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -85,7 +77,7 @@ export default function LoginPage() {
 
             <div>
               <div className="flex justify-between items-center mb-2">
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                <label htmlFor="login-password" className="block text-xs font-bold uppercase tracking-wider text-slate-700">
                   Password
                 </label>
                 <Link href="/auth/forgot-password" className="text-xs font-semibold text-blue-600 hover:text-blue-700 transition-colors">
@@ -96,6 +88,7 @@ export default function LoginPage() {
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
+                  id="login-password" autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
@@ -127,12 +120,7 @@ export default function LoginPage() {
               Create an Account
             </Link>
           </div>
-        </div>
-
-        <p className="mt-6 text-center text-xs text-slate-400">
-          Secured with AES-256-GCM &amp; SSL Encryption
-        </p>
-      </div>
+        </AuthPanel>
       </main>
       <SiteFooter />
     </div>

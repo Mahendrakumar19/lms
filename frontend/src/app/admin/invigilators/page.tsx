@@ -310,7 +310,7 @@ export default function AdminInvigilatorsPage() {
       <Card>
         <h3 className="text-lg font-bold text-black mb-4">Assignment Matrix</h3>
         <p className="text-sm text-black/50 mb-4">View which invigilators are assigned to which centers and shifts</p>
-        <div className="overflow-x-auto">
+        <div data-ui-table className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="bg-white text-left text-black/50">

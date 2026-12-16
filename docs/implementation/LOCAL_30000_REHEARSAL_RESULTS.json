@@ -1,0 +1,153 @@
+{
+  "candidates": 30000,
+  "connectionCap": 256,
+  "phases": [
+    {
+      "arrivedWithin1s": 171,
+      "codes": {
+        "200": 30000
+      },
+      "completedSinceBarrierMs": {
+        "max": 129007,
+        "p50": 69090,
+        "p95": 123677,
+        "p99": 128509
+      },
+      "dispatchMs": {
+        "max": 128610,
+        "p50": 68099,
+        "p95": 122656,
+        "p99": 127508
+      },
+      "operation": "start",
+      "responseAfterDispatchMs": {
+        "max": 3170,
+        "p50": 1035,
+        "p95": 1484,
+        "p99": 2134
+      },
+      "serverArrivalMs": {
+        "max": 128639,
+        "p50": 68126,
+        "p95": 122691,
+        "p99": 127524
+      },
+      "wallMs": 129439
+    },
+    {
+      "arrivedWithin1s": 336,
+      "codes": {
+        "200": 30000
+      },
+      "completedSinceBarrierMs": {
+        "max": 135080,
+        "p50": 69856,
+        "p95": 128944,
+        "p99": 134162
+      },
+      "dispatchMs": {
+        "max": 134326,
+        "p50": 68280,
+        "p95": 127828,
+        "p99": 133020
+      },
+      "operation": "open",
+      "responseAfterDispatchMs": {
+        "max": 1717,
+        "p50": 1129,
+        "p95": 1411,
+        "p99": 1596
+      },
+      "serverArrivalMs": {
+        "max": 134382,
+        "p50": 68338,
+        "p95": 127882,
+        "p99": 133064
+      },
+      "wallMs": 135514
+    },
+    {
+      "arrivedWithin1s": 257,
+      "codes": {
+        "200": 30000
+      },
+      "completedSinceBarrierMs": {
+        "max": 135121,
+        "p50": 69001,
+        "p95": 129026,
+        "p99": 134447
+      },
+      "dispatchMs": {
+        "max": 134596,
+        "p50": 67903,
+        "p95": 127874,
+        "p99": 133338
+      },
+      "operation": "save",
+      "responseAfterDispatchMs": {
+        "max": 1674,
+        "p50": 1129,
+        "p95": 1307,
+        "p99": 1438
+      },
+      "serverArrivalMs": {
+        "max": 134624,
+        "p50": 67931,
+        "p95": 127899,
+        "p99": 133370
+      },
+      "wallMs": 135407
+    },
+    {
+      "arrivedWithin1s": 326,
+      "codes": {
+        "200": 30000
+      },
+      "completedSinceBarrierMs": {
+        "max": 161637,
+        "p50": 80933,
+        "p95": 154324,
+        "p99": 160449
+      },
+      "dispatchMs": {
+        "max": 160683,
+        "p50": 79635,
+        "p95": 152911,
+        "p99": 159125
+      },
+      "operation": "submit",
+      "responseAfterDispatchMs": {
+        "max": 2015,
+        "p50": 1346,
+        "p95": 1579,
+        "p99": 1878
+      },
+      "serverArrivalMs": {
+        "max": 160696,
+        "p50": 79659,
+        "p95": 152927,
+        "p99": 159142
+      },
+      "wallMs": 161684
+    }
+  ],
+  "reconciliation": {
+    "counts": {
+      "started": 30000,
+      "saved": 30000,
+      "submitted": 30000,
+      "grade_rows": 30000,
+      "distinct_candidates": 30000,
+      "deadline_fallback": 0
+    },
+    "api": {
+      "elapsedMs": 562438.2468,
+      "cpuMs": 601172,
+      "eventLoopUtilization": 0.9928468469182415,
+      "eventLoopP99Ms": 74.514431,
+      "maxPoolWaiters": 233,
+      "maxRssMiB": 346.2421875,
+      "connectionLimit": 24
+    }
+  }
+}

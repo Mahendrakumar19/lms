@@ -175,7 +175,7 @@ export default function AdminUsersPage() {
 
       {/* Filters */}
       <Card className="p-4 mb-4">
-        <div className="flex flex-col sm:flex-row gap-3">
+        <div className="admin-filters">
           <div className="flex-1">
             <Input
               placeholder="Search by name, email, or mobile..."

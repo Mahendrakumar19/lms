@@ -42,6 +42,8 @@ export default function StudentAdmitCardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [generatingPdf, setGeneratingPdf] = useState(false);
+  const [openingExam, setOpeningExam] = useState(false);
+  const [examError, setExamError] = useState('');
 
   useEffect(() => {
     loadAdmitCard();
@@ -51,7 +53,9 @@ export default function StudentAdmitCardPage() {
     try {
       const res = await lmsApi.getMyAdmitCard();
       if (res.success && res.data) {
-        setAdmitCard(res.data);
+        // The API returns the database column names.
+        setAdmitCard(Object.fromEntries(Object.entries(res.data).map(([key, value]) =>
+          [key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value])) as unknown as AdmitCard);
       } else {
         setError(res.error || 'Admit card not found');
       }
@@ -59,6 +63,18 @@ export default function StudentAdmitCardPage() {
       setError(e.message || 'Failed to load admit card');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleOpenExam = async () => {
+    setOpeningExam(true);
+    setExamError('');
+    try {
+      const { data } = await lmsApi.getMyOnlineExam();
+      router.push(`/student/exam/pre-check?token=${encodeURIComponent(data.session_token ?? data.sessionToken)}`);
+    } catch (e: any) {
+      setExamError(e.message || 'Could not open the online exam');
+      setOpeningExam(false);
     }
   };
 
@@ -416,7 +432,7 @@ export default function StudentAdmitCardPage() {
 
   const examDate = new Date(admitCard.examDate);
   const isExamNear = examDate.getTime() - Date.now() < 7 * 24 * 60 * 60 * 1000;
-  const isExamPast = examDate.getTime() < Date.now();
+  const isExamPast = examDate.getTime() + 24 * 60 * 60 * 1000 < Date.now();
 
   return (
     <div className="min-h-screen bg-white py-8">
@@ -677,6 +693,13 @@ export default function StudentAdmitCardPage() {
               </>
             )}
           </button>
+          <button
+            onClick={handleOpenExam}
+            disabled={openingExam}
+            className="px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-all disabled:opacity-50"
+          >
+            {openingExam ? 'Opening…' : 'Go to Online Exam'}
+          </button>
           <Link
             href="/student/exams"
             className="px-6 py-3 rounded-xl border border-black/20 hover:bg-white text-black font-semibold transition-all flex items-center gap-2"
@@ -685,6 +708,8 @@ export default function StudentAdmitCardPage() {
             View My Exams
           </Link>
         </div>
+
+        {examError && <p role="alert" className="mt-3 text-center text-sm text-rose-700">{examError}</p>}
 
         {/* Exam Day Checklist */}
         <div className="mt-8 p-6 bg-white border border-black/20 rounded-2xl">

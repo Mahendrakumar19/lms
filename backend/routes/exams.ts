@@ -1,22 +1,65 @@
 import { Router, Request, Response } from 'express';
 import multer from 'multer';
+import { z } from 'zod';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { requireAdmin, requireStudent } from '../middleware/role';
-import { lmsDB } from '../dbPostgres';
+import { lmsDB, systemDB } from '../dbPostgres';
+import { controlEnabled, systemControls } from '../middleware/systemControls';
 import { examRateLimiters } from '../middleware/rateLimiter';
+import { inOrg, orgOf } from '../services/tenant';
+import { studentAttempt } from '../services/quizVisibility';
+import { enterLiveExam, isLiveQuiz, LiveExamError, livePaperSummaries } from '../services/liveExam';
+import liveExamRouter from './liveExam';
 
 const router = Router();
+router.use('/live', liveExamRouter);
+
+const scheduleInput = z.object({
+  startDate: z.iso.datetime({ offset: true }),
+  endDate: z.iso.datetime({ offset: true }),
+  quizIds: z.array(z.string()).max(100).optional(),
+  instructions: z.string().trim().max(4000).optional(),
+  live: z.boolean().optional(),
+}).refine(data => Date.parse(data.endDate) > Date.parse(data.startDate), { message: 'End time must be after start time.' });
+
+function isSessionOpen(schedule: any, now: number): boolean {
+  return schedule.is_active && (!schedule.start_date || new Date(schedule.start_date).getTime() <= now)
+    && (!schedule.end_date || new Date(schedule.end_date).getTime() > now);
+}
+
+function quizInSchedule(schedule: any, quizId: string): boolean {
+  return !schedule.quiz_ids?.length || schedule.quiz_ids.includes(quizId);
+}
+
+function studentQuizResult(attempt: any, quiz: any, staff: boolean) {
+  const { id, score, totalMarks, percentage, passed, timeSpentSeconds, proctorData } = attempt;
+  const answers = staff ? attempt.answers : studentAttempt({ answers: attempt.answers, show_results_immediately: quiz.show_results_immediately }).answers;
+  return { attemptId: id, score, totalMarks, percentage, passed, timeSpentSeconds, answers,
+    proctorViolations: proctorData?.violationCount || 0, autoSubmitted: proctorData?.autoSubmitted || false };
+}
+
+router.get('/modules/:courseId/operations', authenticate, requireAdmin, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response, next) => {
+  try {
+    const courseId = res.locals.owner.courseId;
+    const [quizzes, schedules, candidates] = await Promise.all([
+      lmsDB.getExamQuizSummary(courseId), lmsDB.getExamSchedules(courseId), lmsDB.countActiveExamCandidates(courseId, orgOf(req))
+    ]);
+    res.json({ success: true, data: {
+      candidates,
+      quizzes,
+      schedules: schedules.map(schedule => ({ id: schedule.id, startDate: schedule.start_date, endDate: schedule.end_date, enabled: schedule.is_active }))
+    } });
+  } catch (error) { next(error); }
+});
 
 // GET /api/exams/modules - Admin: List all exam modules (courses with quizzes)
 router.get('/modules', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
-    const courses = await lmsDB.getCourses(true);
-    const actorOrg = req.user?.organizationId || 'default-org';
+    // Exam modules only: ordinary courses with quizzes belong to the LMS screens.
+    const courses = (await lmsDB.getCourses(true, orgOf(req))).filter((c: any) => c.type !== 'course');
 
-    // Filter courses that belong to the actor's organization and have quizzes
     const modulesWithQuizzes = [];
     for (const course of courses) {
-      if (course.organizationId && course.organizationId !== actorOrg) continue;
       const quizzes = await lmsDB.getQuizzesByCourseId(course.id);
       if (quizzes.length > 0) {
         modulesWithQuizzes.push({
@@ -34,7 +77,7 @@ router.get('/modules', authenticate, requireAdmin, async (req: AuthRequest, res:
 });
 
 // GET /api/exams/modules/:courseId - Get full exam module with all quizzes and questions
-router.get('/modules/:courseId', authenticate, examRateLimiters.loadQuiz, async (req: AuthRequest, res: Response) => {
+router.get('/modules/:courseId', authenticate, examRateLimiters.loadQuiz, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
     const { courseId: rawCourseId } = req.params;
     const courseId = Array.isArray(rawCourseId) ? rawCourseId[0] : rawCourseId;
@@ -60,7 +103,8 @@ router.get('/modules/:courseId', authenticate, examRateLimiters.loadQuiz, async 
     }
 
     // Get all quizzes for this course
-    const quizzes = await lmsDB.getQuizzesByCourseId(actualCourseId);
+    const quizzes = (await lmsDB.getQuizzesByCourseId(actualCourseId, !isAdmin))
+      .filter((q: any) => isAdmin || q.is_published !== false);
 
     // Get questions for each quiz
     const quizzesWithQuestions = await Promise.all(
@@ -97,7 +141,7 @@ router.get('/modules/:courseId', authenticate, examRateLimiters.loadQuiz, async 
     if (!isAdmin) {
       for (const quiz of quizzes) {
         const attempts = await lmsDB.getQuizAttemptsByUserAndQuiz(req.user!.userId, quiz.id);
-        previousAttempts.push(...attempts);
+        previousAttempts.push(...attempts.map(studentAttempt));
       }
     }
 
@@ -117,7 +161,7 @@ router.get('/modules/:courseId', authenticate, examRateLimiters.loadQuiz, async 
 });
 
 // GET /api/exams/modules/:courseId/quiz/:quizId - Get single quiz with questions
-router.get('/modules/:courseId/quiz/:quizId', authenticate, examRateLimiters.loadQuiz, async (req: AuthRequest, res: Response) => {
+router.get('/modules/:courseId/quiz/:quizId', authenticate, examRateLimiters.loadQuiz, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
     const { courseId: rawCourseId, quizId: rawQuizId } = req.params;
     const courseId = Array.isArray(rawCourseId) ? rawCourseId[0] : rawCourseId;
@@ -145,13 +189,18 @@ router.get('/modules/:courseId/quiz/:quizId', authenticate, examRateLimiters.loa
     }
 
     // Get quiz
-    const quiz = await lmsDB.getQuizById?.(quizId) || (await lmsDB.getQuizzesByCourseId(actualCourseId)).find((q: any) => q.id === quizId);
+    // Looked up through the course, so a quiz of another course cannot be opened with this one's enrollment.
+    const quiz = (await lmsDB.getQuizzesByCourseId(actualCourseId)).find((q: any) => q.id === quizId);
 
-    if (!quiz) {
+    if (!quiz || (!isAdmin && quiz.is_published === false)) {
       res.status(404).json({ success: false, error: 'Quiz not found in this module' });
       return;
     }
 
+    if (!isAdmin && await isLiveQuiz(quizId)) {
+      res.status(403).json({ success: false, error: 'Open this quiz through your scheduled live exam.' });
+      return;
+    }
     // Get questions
     const questions = await lmsDB.getQuestionsByQuizId(quizId);
     const sanitizedQuestions = questions.map((q: any) => {
@@ -174,7 +223,7 @@ router.get('/modules/:courseId/quiz/:quizId', authenticate, examRateLimiters.loa
     // Get previous attempts
     let previousAttempts: any[] = [];
     if (!isAdmin) {
-      previousAttempts = await lmsDB.getQuizAttemptsByUserAndQuiz(req.user!.userId, quizId);
+      previousAttempts = (await lmsDB.getQuizAttemptsByUserAndQuiz(req.user!.userId, quizId)).map(studentAttempt);
     }
 
     res.json({
@@ -198,12 +247,12 @@ router.get('/modules/:courseId/quiz/:quizId', authenticate, examRateLimiters.loa
 });
 
 // POST /api/exams/modules/:courseId/quiz/:quizId/submit - Submit quiz attempt with proctor data
-router.post('/modules/:courseId/quiz/:quizId/submit', authenticate, examRateLimiters.submitExam, async (req: AuthRequest, res: Response) => {
+router.post('/modules/:courseId/quiz/:quizId/submit', authenticate, examRateLimiters.submitExam, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
     const { courseId: rawCourseId, quizId: rawQuizId } = req.params;
     const courseId = Array.isArray(rawCourseId) ? rawCourseId[0] : rawCourseId;
     const quizId = Array.isArray(rawQuizId) ? rawQuizId[0] : rawQuizId;
-    const { answers, timeSpentSeconds, proctorData } = req.body;
+    const { answers, timeSpentSeconds, proctorData, scheduleId } = req.body;
 
     const isAdmin = req.user?.role === 'admin' || req.user?.role === 'faculty';
 
@@ -227,8 +276,31 @@ router.post('/modules/:courseId/quiz/:quizId/submit', authenticate, examRateLimi
     // Verify quiz belongs to course
     const quizzes = await lmsDB.getQuizzesByCourseId(actualCourseId);
     const quiz = quizzes.find((q: any) => q.id === quizId);
-    if (!quiz) {
+    if (!quiz || (!isAdmin && quiz.is_published === false)) {
       res.status(404).json({ success: false, error: 'Quiz not found' });
+      return;
+    }
+
+    if (!isAdmin && await isLiveQuiz(quizId)) {
+      res.status(403).json({ success: false, error: 'Submit this quiz through your scheduled live exam.' });
+      return;
+    }
+    const schedules = await lmsDB.getExamSchedules(actualCourseId);
+    const selectedSchedule = scheduleId !== undefined
+      ? schedules.find(schedule => schedule.id === scheduleId && quizInSchedule(schedule, quizId))
+      : schedules.find(schedule => quizInSchedule(schedule, quizId) && isSessionOpen(schedule, Date.now()));
+    if (scheduleId !== undefined && !selectedSchedule) {
+      res.status(404).json({ success: false, error: 'No matching session was found for this quiz.' });
+      return;
+    }
+    const closed = !selectedSchedule || !isSessionOpen(selectedSchedule, Date.now());
+    if (!isAdmin && closed && schedules.some(schedule => quizInSchedule(schedule, quizId))) {
+      const previous = selectedSchedule && await lmsDB.getScheduledQuizAttempt(req.user!.userId, quizId, selectedSchedule.id);
+      if (previous) {
+        res.json({ success: true, data: studentQuizResult(previous, quiz, false) });
+        return;
+      }
+      res.status(409).json({ success: false, error: 'This quiz is outside its scheduled session window.' });
       return;
     }
 
@@ -265,6 +337,7 @@ router.post('/modules/:courseId/quiz/:quizId/submit', authenticate, examRateLimi
       userId: req.user!.userId,
       quizId,
       courseId: actualCourseId,
+      scheduleId: isAdmin ? undefined : selectedSchedule?.id,
       score,
       totalMarks,
       percentage,
@@ -278,27 +351,9 @@ router.post('/modules/:courseId/quiz/:quizId/submit', authenticate, examRateLimi
     // Save attempt using PostgreSQL
     const savedAttempt = await lmsDB.createQuizAttempt(attempt);
 
-    // Return result (without correct answers for students)
-    const resultData = {
-      score,
-      totalMarks,
-      percentage,
-      passed,
-      timeSpentSeconds: timeSpentSeconds || 0,
-      answers: evaluatedAnswers.map(a => ({
-        questionId: a.questionId,
-        userAnswer: a.userAnswer,
-        isCorrect: a.isCorrect,
-        marksAwarded: a.marksAwarded,
-        ...(isAdmin ? { correctAnswer: a.correctAnswer, explanation: a.explanation } : {})
-      })),
-      proctorViolations: proctorData?.violationCount || 0,
-      autoSubmitted: proctorData?.autoSubmitted || false
-    };
-
     res.json({
       success: true,
-      data: resultData
+      data: studentQuizResult(savedAttempt, quiz, isAdmin)
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -306,7 +361,7 @@ router.post('/modules/:courseId/quiz/:quizId/submit', authenticate, examRateLimi
 });
 
 // GET /api/exams/modules/:courseId/results - Get all results for a module (admin)
-router.get('/modules/:courseId/results', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.get('/modules/:courseId/results', authenticate, requireAdmin, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
     const { courseId: rawCourseId } = req.params;
     const courseId = Array.isArray(rawCourseId) ? rawCourseId[0] : rawCourseId;
@@ -323,7 +378,7 @@ router.get('/modules/:courseId/results', authenticate, requireAdmin, async (req:
     const quizIds = quizzes.map(q => q.id);
 
     // Get all attempts for these quizzes - using direct query
-    const attempts = await lmsDB.getAllQuizAttemptsByQuizIds?.(quizIds) || [];
+    const attempts = await lmsDB.getAllQuizAttemptsByQuizIds(quizIds, orgOf(req));
 
     // Enrich with user info
     const enrichedAttempts = attempts.map((attempt: any) => {
@@ -406,11 +461,16 @@ router.get('/student/modules', authenticate, requireStudent, async (req: AuthReq
 });
 
 // POST /api/exams/modules/:courseId/schedule - Admin: Schedule exam for module
-router.post('/modules/:courseId/schedule', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/modules/:courseId/schedule', authenticate, requireAdmin, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
     const { courseId: rawCourseId } = req.params;
     const courseId = Array.isArray(rawCourseId) ? rawCourseId[0] : rawCourseId;
-    const { startDate, endDate, quizIds, instructions } = req.body;
+    const input = scheduleInput.safeParse(req.body);
+    if (!input.success) {
+      res.status(400).json({ success: false, error: 'Enter a valid start time and a later end time.' });
+      return;
+    }
+    const { startDate, endDate, quizIds, instructions, live } = input.data;
 
     const course = await lmsDB.getCourseById(courseId);
     if (!course) {
@@ -420,6 +480,21 @@ router.post('/modules/:courseId/schedule', authenticate, requireAdmin, async (re
 
     const actualCourseId = course.id;
 
+    if (!course.isPublished || !['exam', 'entrance_exam', 'test_series'].includes(course.type)) {
+      res.status(409).json({ success: false, error: 'Publish the exam before scheduling a session.' });
+      return;
+    }
+
+    const courseQuizIds = (await lmsDB.getExamQuizSummary(actualCourseId)).filter(q => q.published && q.questionCount > 0).map(q => q.id);
+    if (!courseQuizIds.length) {
+      res.status(409).json({ success: false, error: 'Publish a quiz with questions before scheduling this exam.' });
+      return;
+    }
+    if (quizIds && (!Array.isArray(quizIds) || quizIds.some((id: any) => !courseQuizIds.includes(id)))) {
+      res.status(400).json({ success: false, error: 'quizIds must all belong to this module' });
+      return;
+    }
+
     // Store schedule info
     const schedule = await lmsDB.createExamSchedule({
       courseId: actualCourseId,
@@ -427,27 +502,25 @@ router.post('/modules/:courseId/schedule', authenticate, requireAdmin, async (re
       description: instructions || '',
       startDate,
       endDate,
-      quizIds: quizIds || [],
+      quizIds: quizIds?.length ? quizIds : courseQuizIds,
       instructions: instructions || '',
       isActive: true,
+      live,
       createdBy: req.user!.userId
     });
-
-    // Notify enrolled students
-    const enrolledStudents = await lmsDB.getTestSeriesEnrolledStudents(actualCourseId, req.user!.organizationId || 'default-org');
 
     res.json({
       success: true,
       data: schedule,
-      message: `Exam scheduled for ${enrolledStudents.length} students`
+      message: 'Exam session scheduled.'
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err instanceof LiveExamError ? err.status : 500).json({ success: false, error: err.message });
   }
 });
 
 // GET /api/exams/modules/:courseId/schedule - Get exam schedule
-router.get('/modules/:courseId/schedule', authenticate, async (req: AuthRequest, res: Response) => {
+router.get('/modules/:courseId/schedule', authenticate, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
     const { courseId: rawCourseId } = req.params;
     const courseId = Array.isArray(rawCourseId) ? rawCourseId[0] : rawCourseId;
@@ -468,13 +541,13 @@ router.get('/modules/:courseId/schedule', authenticate, async (req: AuthRequest,
 });
 
 // GET /api/exams/attempt/:attemptId - Get single attempt details
-router.get('/attempt/:attemptId', authenticate, examRateLimiters.viewResults, async (req: AuthRequest, res: Response) => {
+router.get('/attempt/:attemptId', authenticate, examRateLimiters.viewResults, inOrg('attempt', 'params.attemptId'), async (req: AuthRequest, res: Response) => {
   try {
     const { attemptId: rawAttemptId } = req.params;
     const attemptId = Array.isArray(rawAttemptId) ? rawAttemptId[0] : rawAttemptId;
     const isAdmin = req.user?.role === 'admin' || req.user?.role === 'faculty';
 
-    const attempt = await lmsDB.getQuizAttemptById(attemptId);
+    const attempt = await lmsDB.getQuizAttemptById(attemptId, orgOf(req));
     if (!attempt) {
       res.status(404).json({ success: false, error: 'Attempt not found' });
       return;
@@ -486,7 +559,7 @@ router.get('/attempt/:attemptId', authenticate, examRateLimiters.viewResults, as
       return;
     }
 
-    res.json({ success: true, data: attempt });
+    res.json({ success: true, data: isAdmin ? attempt : studentAttempt(attempt) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -497,7 +570,7 @@ router.get('/attempt/:attemptId', authenticate, examRateLimiters.viewResults, as
 // ============================================
 
 // GET /api/exams/modules/:examId/sessions - Get available exam sessions
-router.get('/modules/:examId/sessions', authenticate, reqStudent, async (req: AuthRequest, res: Response) => {
+router.get('/modules/:examId/sessions', authenticate, reqStudent, inOrg('course', 'params.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId: rawExamId } = req.params;
     const examId = Array.isArray(rawExamId) ? rawExamId[0] : rawExamId;
@@ -522,13 +595,14 @@ router.get('/modules/:examId/sessions', authenticate, reqStudent, async (req: Au
 
     // Get scheduled sessions
     const schedules = await lmsDB.getExamSchedules(course.id);
-    const activeSchedule = schedules.find(s => s.is_active);
+    const now = Date.now();
 
     // Build available sessions
     const sessions = schedules.map((schedule: any, index: number) => ({
       id: `${schedule.id || index}`,
       courseId: course.id,
       scheduleId: schedule.id,
+      live: schedule.live_enabled === true,
       title: schedule.title || course.title,
       startDate: schedule.start_date,
       endDate: schedule.end_date,
@@ -537,7 +611,7 @@ router.get('/modules/:examId/sessions', authenticate, reqStudent, async (req: Au
       totalQuestions: publishedQuizzes.reduce((sum: number, q: any) => sum + (q.question_count || 0), 0),
       duration: course.duration_hours || 3,
       instructions: schedule.instructions,
-      canAttempt: schedule.is_active
+      canAttempt: isSessionOpen(schedule, now)
     }));
 
     res.json({
@@ -546,7 +620,7 @@ router.get('/modules/:examId/sessions', authenticate, reqStudent, async (req: Au
         course,
         quizzes: publishedQuizzes,
         sessions,
-        activeSession: sessions.find(s => s.isActive) || null
+        activeSession: sessions.find(s => s.canAttempt) || null
       }
     });
   } catch (err: any) {
@@ -555,7 +629,7 @@ router.get('/modules/:examId/sessions', authenticate, reqStudent, async (req: Au
 });
 
 // GET /api/exams/modules/:examId/sessions/:sessionId - Get exam session details
-router.get('/modules/:examId/sessions/:sessionId', authenticate, reqStudent, async (req: AuthRequest, res: Response) => {
+router.get('/modules/:examId/sessions/:sessionId', authenticate, reqStudent, inOrg('course', 'params.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId: rawExamId, sessionId: rawSessionId } = req.params;
     const examId = Array.isArray(rawExamId) ? rawExamId[0] : rawExamId;
@@ -584,33 +658,10 @@ router.get('/modules/:examId/sessions/:sessionId', authenticate, reqStudent, asy
       return;
     }
 
-    // Get quizzes
-    const quizzes = await lmsDB.getQuizzesByCourseId(course.id);
-    const publishedQuizzes = quizzes.filter((q: any) => q.is_published !== false);
-
-    // Get questions with sanitized format
-    const questions: any[] = [];
-    for (const quiz of publishedQuizzes) {
-      const quizQuestions = await lmsDB.getQuestionsByQuizId(quiz.id);
-      quizQuestions.forEach((q: any) => {
-        let options = q.options;
-        if (typeof options === 'string') {
-          try { options = JSON.parse(options); } catch (_) { options = []; }
-        }
-        questions.push({
-          id: q.id,
-          quizId: q.quiz_id,
-          quizTitle: quiz.title,
-          questionText: q.question_text,
-          type: q.type,
-          options,
-          marks: q.marks,
-          orderIndex: q.order_index
-        });
-      });
-    }
-
-    const totalMarks = questions.reduce((sum, q) => sum + (Number(q.marks) || 1), 0);
+    const quizzes = schedule.live_enabled ? await livePaperSummaries(schedule.id) : await lmsDB.getExamQuizSummary(course.id);
+    const publishedQuizzes = quizzes.filter(q => q.published && quizInSchedule(schedule, q.id));
+    const totalMarks = publishedQuizzes.reduce((sum, q) => sum + q.totalMarks, 0);
+    const totalQuestions = publishedQuizzes.reduce((sum, q) => sum + q.questionCount, 0);
 
     res.json({
       success: true,
@@ -625,8 +676,10 @@ router.get('/modules/:examId/sessions/:sessionId', authenticate, reqStudent, asy
           duration: schedule.duration_hours || 3,
           instructions: schedule.instructions,
           isActive: schedule.is_active,
+          live: schedule.live_enabled === true,
+          canAttempt: isSessionOpen(schedule, Date.now()),
           quizCount: publishedQuizzes.length,
-          totalQuestions: questions.length,
+          totalQuestions,
           totalMarks,
           passingMarks: Math.ceil(totalMarks * 0.4), // 40% passing
           proctored: schedule.is_proctored !== false
@@ -635,7 +688,7 @@ router.get('/modules/:examId/sessions/:sessionId', authenticate, reqStudent, asy
           id: q.id,
           title: q.title,
           description: q.description,
-          questionCount: q.question_count
+          questionCount: q.questionCount
         }))
       }
     });
@@ -645,7 +698,7 @@ router.get('/modules/:examId/sessions/:sessionId', authenticate, reqStudent, asy
 });
 
 // POST /api/exams/modules/:examId/sessions/:sessionId/conduct - Start proctored exam session
-router.post('/modules/:examId/sessions/:sessionId/conduct', authenticate, reqStudent, async (req: AuthRequest, res: Response) => {
+router.post('/modules/:examId/sessions/:sessionId/conduct', authenticate, reqStudent, inOrg('course', 'params.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const { examId: rawExamId, sessionId: rawSessionId } = req.params;
     const examId = Array.isArray(rawExamId) ? rawExamId[0] : rawExamId;
@@ -674,8 +727,24 @@ router.post('/modules/:examId/sessions/:sessionId/conduct', authenticate, reqStu
       return;
     }
 
+    if (schedule.live_enabled) {
+      const requestedQuiz = z.string().min(1).max(100).safeParse(req.body?.quizId);
+      if (!requestedQuiz.success) {
+        res.status(400).json({ success: false, error: 'Choose a live quiz.' });
+        return;
+      }
+      const result = await enterLiveExam({ userId: req.user!.userId, organizationId: orgOf(req) }, course.id, schedule.id, requestedQuiz.data);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ success: true, data: result });
+      return;
+    }
+
+    if (!controlEnabled(await systemDB.getSettingValue(systemControls.exams.key), true)) {
+      res.status(503).json({ success: false, code: 'FEATURE_PAUSED', error: 'New exam starts are temporarily paused.' });
+      return;
+    }
     // Check if exam is active
-    if (!schedule.is_active) {
+    if (!isSessionOpen(schedule, Date.now())) {
       res.status(400).json({ success: false, error: 'This exam session is not currently active' });
       return;
     }
@@ -710,7 +779,7 @@ router.post('/modules/:examId/sessions/:sessionId/conduct', authenticate, reqStu
       }
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err instanceof LiveExamError ? err.status : 500).json({ success: false, error: err.message });
   }
 });
 
@@ -723,7 +792,7 @@ function reqStudent(req: AuthRequest, res: Response, next: Function) {
   next();
 }
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1, fields: 1, fieldSize: 1024 * 1024 } });
 
 interface ExtractedQuestion {
   questionText: string;
@@ -864,29 +933,31 @@ router.post('/extract-questions', authenticate, requireAdmin, upload.single('fil
   }
 });
 
+const importSetSchema = z.object({
+  quizId: z.string().min(1),
+  shuffle: z.boolean().optional(),
+  questions: z.array(z.object({
+    questionText: z.string().trim().min(1).max(10000),
+    options: z.array(z.string().trim().min(1).max(3000)).min(2).max(20),
+    correctAnswerIndex: z.number().int().min(0),
+    explanation: z.string().max(10000).optional(),
+    marks: z.number().int().min(1).max(1000).optional()
+  }).refine(question => question.correctAnswerIndex < question.options.length, {
+    path: ['correctAnswerIndex'], message: 'Correct answer must reference an available option'
+  })).min(1).max(500)
+});
+
 // POST /api/exams/import-set — Import extracted questions into a quiz (with optional shuffled sets)
-router.post('/import-set', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/import-set', authenticate, requireAdmin, inOrg('quiz', 'body.quizId'), async (req: AuthRequest, res: Response) => {
   try {
-    const { quizId, questions, shuffle } = req.body || {};
-    if (!quizId || !Array.isArray(questions) || questions.length === 0) {
-      res.status(400).json({ success: false, error: 'quizId and questions array are required' });
+    const parsed = importSetSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: 'Invalid question set', details: parsed.error.issues });
       return;
     }
-
+    const { quizId, questions, shuffle } = parsed.data;
     const list = shuffle ? [...questions].sort(() => Math.random() - 0.5) : questions;
-    let importedCount = 0;
-
-    for (const q of list) {
-      if (!q.questionText || !Array.isArray(q.options)) continue;
-      await lmsDB.createQuestion(quizId, {
-        questionText: q.questionText,
-        options: q.options,
-        correctAnswerIndex: typeof q.correctAnswerIndex === 'number' ? q.correctAnswerIndex : 0,
-        explanation: q.explanation || '',
-        marks: q.marks || 1,
-      });
-      importedCount++;
-    }
+    const importedCount = await lmsDB.importQuestions(quizId, orgOf(req), list);
 
     res.json({
       success: true,

@@ -1,21 +1,33 @@
+import { requireControl } from '../middleware/systemControls';
 import { Router, Response } from 'express';
 import { authenticate, optionalAuth, AuthRequest } from '../middleware/auth';
-import { v4 as uuidv4 } from 'uuid';
+import { createHash, randomUUID } from 'crypto';
+import axios from 'axios';
 import { razorpay } from '../services/razorpay';
 import { lmsDB } from '../dbPostgres';
 import { requireAdmin } from '../middleware/role';
 import { orgOf, belongsToOrg, crossOrg, loadCourseInOrg } from '../services/tenant';
 import { verifyHmacSignature, processVerifiedWebhookEvent } from '../services/razorpayWebhook';
+import { coursePriceInPaise } from '../services/coursePricing';
 
 const router = Router();
 
 // POST /api/payments/create-order
-router.post(['/create-order', '/create-order-direct'], optionalAuth, async (req: AuthRequest, res: Response) => {
+router.post(['/create-order', '/create-order-direct'], optionalAuth, requireControl('payments'), async (req: AuthRequest, res: Response) => {
   const { courseId, amount: customAmount, currency = 'INR', receipt: customReceipt } = req.body;
 
   try {
     let amount = 0;
     let course: any = null;
+    const hasCustomAmount = customAmount !== undefined;
+    if (currency !== 'INR' || (hasCustomAmount && (!Number.isFinite(Number(customAmount)) || Number(customAmount) <= 0))) {
+      res.status(400).json({ success: false, error: 'Invalid amount or currency.' });
+      return;
+    }
+    if (!hasCustomAmount && !req.user) {
+      res.status(401).json({ success: false, error: 'Login required for course checkout.' });
+      return;
+    }
 
     if (courseId) {
       if (req.user) {
@@ -28,27 +40,21 @@ router.post(['/create-order', '/create-order-direct'], optionalAuth, async (req:
         course = found.course || null;
       } else {
         const found = await lmsDB.getCourseById(courseId);
-        course = found?.isPublished ? found : null;
+        course = found?.isPublished && belongsToOrg(found, orgOf(req)) ? found : null;
       }
     }
 
-    const hasCustomAmount = Boolean(customAmount && Number(customAmount) > 0);
+    if (!hasCustomAmount && !course?.isPublished) {
+      res.status(404).json({ success: false, error: 'Course not found.' });
+      return;
+    }
     if (hasCustomAmount) {
-      const num = Number(customAmount);
-      amount = Math.round(num < 100 ? num * 100 : num);
+      amount = Math.round(Number(customAmount) * 100);
     } else if (course) {
-      let feeInRupees = 0;
-      if (course.discountedPrice && Number(course.discountedPrice) > 0) {
-        feeInRupees = Number(course.discountedPrice);
-      } else if (course.fee !== undefined && course.fee !== null) {
-        feeInRupees = typeof course.fee === 'string'
-          ? (parseFloat(course.fee.replace(/[^0-9.]/g, '')) || 0)
-          : (Number(course.fee) || 0);
-      }
-      amount = Math.round(feeInRupees * 100);
+      amount = coursePriceInPaise(course);
     }
 
-    if (!amount || amount < 100) {
+    if (!Number.isSafeInteger(amount) || amount < 100) {
       res.status(400).json({ success: false, error: 'Minimum order amount must be at least ₹1.00.' });
       return;
     }
@@ -56,15 +62,16 @@ router.post(['/create-order', '/create-order-direct'], optionalAuth, async (req:
     const options = {
       amount,
       currency: currency.toUpperCase(),
-      receipt: customReceipt || `receipt_${Date.now()}`,
+      receipt: typeof customReceipt === 'string' ? customReceipt : randomUUID(),
     };
 
     let order;
     try {
       order = await razorpay.orders.create(options);
     } catch (e: any) {
-      console.warn('Razorpay API notice, using fallback order:', e.message);
-      order = { id: `order_fallback_${Date.now()}_${uuidv4().slice(0, 8)}`, amount, currency: currency.toUpperCase() };
+      console.warn('Razorpay order creation failed:', e.statusCode);
+      res.status(502).json({ success: false, error: 'Payment provider could not create an order.' });
+      return;
     }
 
     // Bind the order to its buyer, course and organization now, so that /verify and the webhook
@@ -90,6 +97,7 @@ router.post(['/create-order', '/create-order-direct'], optionalAuth, async (req:
       data: {
         id: order.id,
         order_id: order.id,
+        orderId: order.id,
         amount: order.amount,
         currency: order.currency,
         key: process.env.RAZORPAY_KEY_ID || ''
@@ -155,12 +163,29 @@ router.post(['/verify', '/verify-payment'], optionalAuth, async (req: AuthReques
       return;
     }
 
+    if (!recorded && course) {
+      res.status(404).json({ success: false, error: 'Payment order not found.' });
+      return;
+    }
+
+    let captured;
+    try {
+      captured = await razorpay.payments.fetch(paymentId);
+    } catch {
+      res.status(502).json({ success: false, error: 'Payment provider could not verify capture.' });
+      return;
+    }
+    if (captured.order_id !== orderId || captured.status !== 'captured') {
+      res.status(409).json({ success: false, error: 'Payment has not been captured.' });
+      return;
+    }
+
     if (req.user && (recorded || course)) {
       const result = await lmsDB.settlePayment({
         orderId,
         paymentId,
         signature,
-        expect: { userId: req.user.userId, organizationId: orgOf(req), courseId: course?.id },
+        expect: { userId: req.user.userId, organizationId: orgOf(req), courseId: course?.id, amount: Number(captured.amount), currency: captured.currency },
       });
       if (!result.ok) {
         const status = ({ PAYMENT_NOT_FOUND: 404, TENANT_MISMATCH: 403, OWNER_MISMATCH: 403 } as Record<string, number>)[result.reason!] || 409;
@@ -234,6 +259,40 @@ router.get('/admin/all', authenticate, requireAdmin, async (req: AuthRequest, re
 });
 
 // GET /api/payments/:id - Payment detail: the payer, or an admin of the same organization
+router.post('/:id/refund', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const payment = await lmsDB.getPaymentById(String(req.params.id));
+    if (!payment) {
+      res.status(404).json({ success: false, error: 'Payment not found.' });
+      return;
+    }
+    if (!belongsToOrg(payment, orgOf(req))) {
+      const denied = crossOrg();
+      res.status(denied.status).json(denied.body);
+      return;
+    }
+    if (payment.status !== 'PAID' || !payment.razorpay_payment_id) {
+      res.status(409).json({ success: false, error: 'Only a captured payment can be refunded in full.' });
+      return;
+    }
+    const { RAZORPAY_KEY_ID: username, RAZORPAY_KEY_SECRET: password, RAZORPAY_WEBHOOK_SECRET: webhookSecret } = process.env;
+    if (!username || !password || !webhookSecret) {
+      res.status(503).json({ success: false, error: 'Refund processing is unavailable.' });
+      return;
+    }
+    const idempotencyKey = createHash('sha256').update(`full-refund:${payment.id}:${payment.razorpay_payment_id}`).digest('hex');
+    const { data: refund } = await axios.post(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(payment.razorpay_payment_id)}/refund`,
+      { amount: Number(payment.amount), speed: 'normal' },
+      { auth: { username, password }, headers: { 'X-Refund-Idempotency': idempotencyKey }, timeout: 10000 }
+    );
+    res.status(202).json({ success: true, data: { refundId: refund.id, status: refund.status } });
+  } catch (err: any) {
+    const inProgress = err.response?.status === 409;
+    res.status(inProgress ? 409 : 502).json({ success: false, error: 'Refund could not be confirmed. Retry the same payment to check the request.' });
+  }
+});
+
 router.get('/:id', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     const payment = await lmsDB.getPaymentById(String(req.params.id));

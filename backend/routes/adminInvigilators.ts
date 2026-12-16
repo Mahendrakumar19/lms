@@ -1,9 +1,29 @@
-import { Router, Request, Response } from 'express';
+import { Router, Response, NextFunction } from 'express';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { requireRole } from '../middleware/role';
+import { inOrg, orgOf, checkOwner, loadManagedUser } from '../services/tenant';
 import { examSecurityDB, systemDB, query } from '../dbPostgres';
 
 const router = Router();
+
+// Every exam center and shift in an assignment list must belong to the caller's organization.
+async function assignmentsInOrg(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const assignments = req.body?.assignments;
+    for (const a of Array.isArray(assignments) ? assignments : []) {
+      if (!a?.exam_center_id || !a?.exam_shift_id) continue;
+      const failure = (await checkOwner('center', a.exam_center_id, orgOf(req))).failure
+        || (await checkOwner('shift', a.exam_shift_id, orgOf(req))).failure;
+      if (failure) {
+        res.status(failure.status).json(failure.body);
+        return;
+      }
+    }
+    next();
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}
 
 // All routes require admin role
 router.use(authenticate);
@@ -22,7 +42,7 @@ router.get('/', async (req: AuthRequest, res: Response) => {
         u.full_name,
         u.email,
         u.mobile as phone,
-        null as employee_id,
+        u.employee_id,
         ia.is_active,
         ia.created_at,
         COALESCE(
@@ -42,9 +62,10 @@ router.get('/', async (req: AuthRequest, res: Response) => {
       JOIN users u ON u.id = ia.user_id
       LEFT JOIN exam_centers ec ON ec.id = ia.exam_center_id
       LEFT JOIN exam_shifts es ON es.id = ia.exam_shift_id
-      GROUP BY ia.id, ia.user_id, u.full_name, u.email, u.mobile, ia.is_active, ia.created_at
+      WHERE COALESCE(u.organization_id, 'default-org') = $1
+      GROUP BY ia.id, ia.user_id, u.full_name, u.email, u.mobile, u.employee_id, ia.is_active, ia.created_at
       ORDER BY u.full_name
-    `);
+    `, [orgOf(req)]);
 
     res.json({ success: true, data: result });
   } catch (error: any) {
@@ -57,12 +78,17 @@ router.get('/', async (req: AuthRequest, res: Response) => {
  * Create invigilator assignment
  * POST /api/admin/invigilators
  */
-router.post('/', async (req: AuthRequest, res: Response) => {
+router.post('/', assignmentsInOrg, async (req: AuthRequest, res: Response) => {
   try {
     const { user_id, employee_id, phone, is_active = true, assignments = [] } = req.body;
 
     if (!user_id) {
       return res.status(400).json({ success: false, error: 'user_id is required' });
+    }
+
+    const { failure } = await loadManagedUser(req, user_id);
+    if (failure) {
+      return res.status(failure.status).json(failure.body);
     }
 
     // Check if user exists and is not already an invigilator
@@ -84,7 +110,7 @@ router.post('/', async (req: AuthRequest, res: Response) => {
     // Update employee_id and phone if provided
     if (employee_id || phone) {
       await query(
-        `UPDATE users SET employee_id = COALESCE($1, employee_id), phone = COALESCE($2, phone) WHERE id = $3`,
+        `UPDATE users SET employee_id = COALESCE($1, employee_id), mobile = COALESCE($2, mobile) WHERE id = $3`,
         [employee_id || null, phone || null, user_id]
       );
     }
@@ -127,7 +153,7 @@ router.post('/', async (req: AuthRequest, res: Response) => {
  * Update invigilator assignment
  * PUT /api/admin/invigilators/:id
  */
-router.put('/:id', async (req: AuthRequest, res: Response) => {
+router.put('/:id', inOrg('invigilatorAssignment', 'params.id'), assignmentsInOrg, async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
     const { employee_id, phone, is_active, assignments = [] } = req.body;
@@ -148,7 +174,7 @@ router.put('/:id', async (req: AuthRequest, res: Response) => {
     // Update user info
     if (employee_id !== undefined || phone !== undefined) {
       await query(
-        `UPDATE users SET employee_id = COALESCE($1, employee_id), phone = COALESCE($2, phone) WHERE id = $3`,
+        `UPDATE users SET employee_id = COALESCE($1, employee_id), mobile = COALESCE($2, mobile) WHERE id = $3`,
         [employee_id || null, phone || null, userId]
       );
     }
@@ -214,7 +240,7 @@ router.put('/:id', async (req: AuthRequest, res: Response) => {
  * Delete invigilator assignment
  * DELETE /api/admin/invigilators/:id
  */
-router.delete('/:id', async (req: AuthRequest, res: Response) => {
+router.delete('/:id', inOrg('invigilatorAssignment', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
 
@@ -244,14 +270,15 @@ router.get('/users', async (req: AuthRequest, res: Response) => {
     const { role } = req.query;
 
     let sqlQuery = `
-      SELECT id, full_name, email, mobile as phone, NULL as employee_id, role
+      SELECT id, full_name, email, mobile as phone, employee_id, role
       FROM users
       WHERE role IN ('invigilator', 'student')
+        AND COALESCE(organization_id, 'default-org') = $1
     `;
-    const params: any[] = [];
+    const params: any[] = [orgOf(req)];
 
     if (role) {
-      sqlQuery += ` AND role = $1`;
+      sqlQuery += ` AND role = $2`;
       params.push(role);
     }
 
@@ -275,8 +302,9 @@ router.get('/centers/all', async (req: AuthRequest, res: Response) => {
       SELECT id, code, name, city, state, total_capacity, is_active
       FROM exam_centers
       WHERE is_active = true
+        AND exam_id IN (SELECT id FROM courses WHERE COALESCE(organization_id, 'default-org') = $1)
       ORDER BY city, code
-    `);
+    `, [orgOf(req)]);
     res.json({ success: true, data: result });
   } catch (error: any) {
     console.error('Get all centers error:', error);
@@ -296,8 +324,9 @@ router.get('/shifts/all', async (req: AuthRequest, res: Response) => {
       FROM exam_shifts es
       JOIN exam_centers ec ON ec.id = es.exam_center_id
       WHERE es.is_active = true
+        AND es.exam_id IN (SELECT id FROM courses WHERE COALESCE(organization_id, 'default-org') = $1)
       ORDER BY es.shift_date, es.start_time
-    `);
+    `, [orgOf(req)]);
     res.json({ success: true, data: result });
   } catch (error: any) {
     console.error('Get all shifts error:', error);

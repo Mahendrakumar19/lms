@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS system_settings (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_system_settings_category ON system_settings(category);
+CREATE INDEX IF NOT EXISTS idx_system_settings_category ON system_settings(category);
 
 -- ============================================
 -- ERROR LOGS (captured system errors for admin visibility)
@@ -43,9 +43,9 @@ CREATE TABLE IF NOT EXISTS error_logs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_error_logs_level ON error_logs(level, resolved);
-CREATE INDEX idx_error_logs_created ON error_logs(created_at DESC);
-CREATE INDEX idx_error_logs_source ON error_logs(source);
+CREATE INDEX IF NOT EXISTS idx_error_logs_level ON error_logs(level, resolved);
+CREATE INDEX IF NOT EXISTS idx_error_logs_created ON error_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_error_logs_source ON error_logs(source);
 
 -- ============================================
 -- AUDIT LOG (every admin action recorded)
@@ -64,8 +64,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_audit_logs_actor ON audit_logs(actor_id, created_at DESC);
-CREATE INDEX idx_audit_logs_action ON audit_logs(action);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 
 -- ============================================
 -- SEED DEFAULT SETTINGS

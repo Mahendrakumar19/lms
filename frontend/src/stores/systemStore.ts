@@ -20,10 +20,9 @@ export const useSystemStore = create<SystemState>((set, get) => ({
   loaded: false,
 
   loadFlags: async () => {
-    if (get().loaded) return;
     try {
       const API_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api';
-      const res = await fetch(`${API_URL}/admin/settings/public`);
+      const res = await fetch(`${API_URL}/admin/settings/public`, { cache: 'no-store' });
       const data = await res.json();
       if (data.success && data.data) {
         set({ flags: data.data, loaded: true });

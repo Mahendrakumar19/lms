@@ -34,7 +34,7 @@ interface Enrollment {
     category?: string;
   };
   enrollmentDate: string;
-  status: 'active' | 'completed' | 'dropped';
+  status: 'active' | 'completed' | 'dropped' | 'cancelled';
   progress?: number;
   quizAttempts?: number;
   examScore?: number;
@@ -43,13 +43,15 @@ interface Enrollment {
 const statusLabels: Record<string, string> = {
   active: 'Active',
   completed: 'Completed',
-  dropped: 'Dropped'
+  dropped: 'Dropped',
+  cancelled: 'Cancelled'
 };
 
 const statusColors: Record<string, any> = {
   active: 'success',
   completed: 'info',
-  dropped: 'warning'
+  dropped: 'warning',
+  cancelled: 'warning'
 };
 
 export default function AdminEnrollmentsPage() {
@@ -213,7 +215,7 @@ export default function AdminEnrollmentsPage() {
 
       {/* Filters */}
       <Card className="p-4 mb-4">
-        <div className="flex flex-col sm:flex-row gap-3">
+        <div className="admin-filters">
           <div className="flex-1">
             <Input
               placeholder="Search by student name, email, or course..."
@@ -239,7 +241,8 @@ export default function AdminEnrollmentsPage() {
               { value: '', label: 'All Status' },
               { value: 'active', label: 'Active' },
               { value: 'completed', label: 'Completed' },
-              { value: 'dropped', label: 'Dropped' }
+              { value: 'dropped', label: 'Dropped' },
+              { value: 'cancelled', label: 'Cancelled' }
             ]}
           />
         </div>
@@ -300,7 +303,14 @@ export default function AdminEnrollmentsPage() {
                     </div>
                   </Table.Cell>
                   <Table.Cell>
-                    <Button
+                    {enrollment.status === 'cancelled' ? <Button variant="ghost" size="sm" onClick={async () => {
+                      try {
+                        await adminApi.updateEnrollmentStatus({ userId: enrollment.userId, courseId: enrollment.courseId, status: 'ACTIVE' });
+                        await loadEnrollments();
+                      } catch (error) {
+                        setError(error instanceof Error ? error.message : 'Could not restore enrollment.');
+                      }
+                    }}>Restore</Button> : <Button
                       variant="ghost"
                       size="sm"
                       onClick={() => {
@@ -308,8 +318,8 @@ export default function AdminEnrollmentsPage() {
                         setConfirmDelete(true);
                       }}
                     >
-                      Delete
-                    </Button>
+                      Cancel enrollment
+                    </Button>}
                   </Table.Cell>
                 </Table.Row>
               ))}
@@ -374,11 +384,11 @@ export default function AdminEnrollmentsPage() {
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
         onConfirm={handleDeleteEnrollment}
-        title="Remove Enrollment"
+        title="Cancel enrollment"
         message={enrollmentToDelete ?
-          `Are you sure you want to remove ${enrollmentToDelete.user.fullName} from ${enrollmentToDelete.course.title}?` : ''}
-        confirmText="Remove"
-        cancelText="Cancel"
+          `Cancel course access for ${enrollmentToDelete.user.fullName} in ${enrollmentToDelete.course.title}?` : ''}
+        confirmText="Cancel enrollment"
+        cancelText="Keep enrollment"
         danger
       />
     </Container>

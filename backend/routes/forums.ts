@@ -1,13 +1,33 @@
-import { Router, Request, Response } from 'express';
+import { Router, Response, NextFunction } from 'express';
 import { authenticate, optionalAuth, AuthRequest } from '../middleware/auth';
-import { requireAdmin } from '../middleware/role';
+import { inOrg, checkOwner, orgOf } from '../services/tenant';
 
 const router = Router();
 
-// GET /api/forums/:courseId/threads - List discussion threads
-router.get('/:courseId/threads', optionalAuth, async (req: Request, res: Response) => {
+// Replies hang from a thread, and the thread from a course: the course decides the organization.
+async function threadInOrg(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { courseId } = req.params;
+    const store = (await import('../db')).getLocalStore();
+    const thread = store.forumThreads?.find((t: any) => t.id === req.params.threadId);
+    if (!thread) {
+      res.status(404).json({ success: false, error: 'Thread not found' });
+      return;
+    }
+    const { failure } = await checkOwner('course', thread.courseId, orgOf(req));
+    if (failure) {
+      res.status(failure.status).json(failure.body);
+      return;
+    }
+    next();
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+// GET /api/forums/:courseId/threads - List discussion threads
+router.get('/:courseId/threads', optionalAuth, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
+  try {
+    const courseId = res.locals.owner.courseId;
     const store = (await import('../db')).getLocalStore();
     if (!store.forumThreads) store.forumThreads = [];
 
@@ -19,9 +39,9 @@ router.get('/:courseId/threads', optionalAuth, async (req: Request, res: Respons
 });
 
 // POST /api/forums/:courseId/threads - Create a discussion thread
-router.post('/:courseId/threads', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/:courseId/threads', authenticate, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
-    const { courseId } = req.params;
+    const courseId = res.locals.owner.courseId;
     const { title, content, tags } = req.body;
 
     if (!title || !content) {
@@ -54,7 +74,7 @@ router.post('/:courseId/threads', authenticate, async (req: AuthRequest, res: Re
 });
 
 // GET /api/forums/threads/:threadId/replies
-router.get('/threads/:threadId/replies', optionalAuth, async (req: Request, res: Response) => {
+router.get('/threads/:threadId/replies', optionalAuth, threadInOrg, async (req: AuthRequest, res: Response) => {
   try {
     const { threadId } = req.params;
     const store = (await import('../db')).getLocalStore();
@@ -68,7 +88,7 @@ router.get('/threads/:threadId/replies', optionalAuth, async (req: Request, res:
 });
 
 // POST /api/forums/threads/:threadId/replies
-router.post('/threads/:threadId/replies', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/threads/:threadId/replies', authenticate, threadInOrg, async (req: AuthRequest, res: Response) => {
   try {
     const { threadId } = req.params;
     const { content } = req.body;

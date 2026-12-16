@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { adminApi } from '@/services/api';
 import {
   Container,
@@ -282,7 +283,7 @@ export default function AdminCoursesPage() {
       <Container>
         <ErrorState
           message={error}
-          action={<button onClick={handleRefresh} className="px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-semibold">Retry</button>}
+          action={<Button onClick={handleRefresh}>Retry</Button>}
         />
       </Container>
     );
@@ -294,6 +295,9 @@ export default function AdminCoursesPage() {
         title="Course Management"
         description="Create, edit, and manage all LMS courses and test series"
         action={
+          <div className="flex flex-wrap items-center gap-2">
+          <Link href="/admin/sections" data-ui-button="secondary" className="inline-flex items-center px-3 py-2 font-semibold">Sections</Link>
+          <Link href="/admin/lessons" data-ui-button="secondary" className="inline-flex items-center px-3 py-2 font-semibold">Lessons</Link>
           <Button
             onClick={handleCreateNew}
             variant="primary"
@@ -305,12 +309,13 @@ export default function AdminCoursesPage() {
           >
             New Course
           </Button>
+          </div>
         }
       />
 
       {/* Filters */}
       <Section>
-        <div className="flex flex-col sm:flex-row gap-4">
+        <div className="admin-filters">
           <div className="flex-1">
             <Input
               type="text"
@@ -324,7 +329,7 @@ export default function AdminCoursesPage() {
               }
             />
           </div>
-          <div className="min-w-[180px]">
+          <div>
             <Select
               label="Filter by Type"
               options={[

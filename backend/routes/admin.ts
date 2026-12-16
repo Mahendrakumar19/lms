@@ -1,11 +1,14 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
 import { authenticate, AuthRequest } from '../middleware/auth';
-import { requireAdmin } from '../middleware/role';
+import { requireAdmin, requireSuperAdmin } from '../middleware/role';
 import { systemDB, examSecurityDB, lmsDB, authDB } from '../dbPostgres';
-import { orgOf, belongsToOrg, loadCourseInOrg, loadUserInOrg } from '../services/tenant';
+import { orgOf, loadCourseInOrg, loadUserInOrg, loadManagedUser, ownerOf, inOrg } from '../services/tenant';
+import { withTransaction, queryOne } from '../config/database';
+import { controlEnabled, systemControls } from '../middleware/systemControls';
+import { draftCmsKey, normalizeWebsiteCms, publishedCmsKey, websiteCmsSchema } from '../services/websiteCms';
 
 const router = Router();
 
@@ -19,7 +22,7 @@ router.get('/settings/public', async (_req: Request, res: Response) => {
     const settings = await systemDB.getAllSettings();
     const publicFlags: Record<string, any> = {};
     for (const s of settings) {
-      if (s.is_sensitive) continue;
+      if (s.is_sensitive || s.key === draftCmsKey) continue;
       publicFlags[s.key] = s.value;
     }
     res.json({ success: true, data: publicFlags });
@@ -32,8 +35,8 @@ router.get('/settings/public', async (_req: Request, res: Response) => {
 // GET /api/admin/website/public
 router.get('/website/public', async (_req: Request, res: Response) => {
   try {
-    const setting = await systemDB.getSetting('website.cms');
-    res.json({ success: true, data: setting?.value || null });
+    const setting = await systemDB.getSetting(publishedCmsKey);
+    res.json({ success: true, data: normalizeWebsiteCms(setting?.value) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -68,44 +71,155 @@ router.post('/errors', async (req: Request, res: Response) => {
 // All admin routes below require authentication + admin role
 router.use(authenticate, requireAdmin);
 
-// PUT /api/admin/website - Save Website CMS content
-router.put('/website', async (req: AuthRequest, res: Response) => {
+const organizationName = z.string().trim().min(2).max(160);
+const organizationSetup = z.object({
+  name: organizationName,
+  slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(120),
+  adminName: z.string().trim().min(2).max(100),
+  adminEmail: z.string().trim().email().max(150).transform(email => email.toLowerCase()),
+  adminPassword: z.string().min(12).refine(password => Buffer.byteLength(password, 'utf8') <= 72),
+});
+
+router.post('/organizations', requireSuperAdmin, async (req: AuthRequest, res: Response, next: NextFunction) => {
+  const input = organizationSetup.safeParse(req.body);
+  if (!input.success) {
+    res.status(400).json({ success: false, error: 'Invalid organization or initial administrator details.' });
+    return;
+  }
+  const { name, slug, adminName, adminEmail, adminPassword } = input.data;
+  const id = uuidv4();
+  const adminId = uuidv4();
   try {
-    const payload = req.body;
-    if (!payload || typeof payload !== 'object') {
-      res.status(400).json({ success: false, error: 'Invalid CMS payload' });
+    const passwordHash = await bcrypt.hash(adminPassword, 12);
+    await withTransaction(async client => {
+      await client.query('INSERT INTO organizations (id, name, slug) VALUES ($1, $2, $3)', [id, name, slug]);
+      await client.query(
+        `INSERT INTO users (id, full_name, email, password_hash, role, organization_id, updated_at)
+         VALUES ($1, $2, $3, $4, 'admin', $5, NOW())`,
+        [adminId, adminName, adminEmail, passwordHash, id]
+      );
+    });
+    res.status(201).json({ success: true, data: { id, name, slug, adminId } });
+  } catch (error: any) {
+    if (error.code === '23505') {
+      res.status(409).json({ success: false, error: 'Organization slug or email already exists.' });
+      return;
+    }
+    next(error);
+  }
+});
+
+router.get('/organization', async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const organization = await queryOne('SELECT id, name, slug FROM organizations WHERE id = $1 AND is_active', [orgOf(req)]);
+    if (!organization) {
+      res.status(404).json({ success: false, error: 'Organization not found.' });
+      return;
+    }
+    res.json({ success: true, data: organization });
+  } catch (error) { next(error); }
+});
+
+router.patch('/organization', async (req: AuthRequest, res: Response, next: NextFunction) => {
+  const name = organizationName.safeParse(req.body?.name);
+  if (!name.success) {
+    res.status(400).json({ success: false, error: 'A valid organization name is required.' });
+    return;
+  }
+  try {
+    const organization = await queryOne(
+      'UPDATE organizations SET name = $1 WHERE id = $2 AND is_active RETURNING id, name, slug', [name.data, orgOf(req)]
+    );
+    if (!organization) {
+      res.status(404).json({ success: false, error: 'Organization not found.' });
+      return;
+    }
+    res.json({ success: true, data: organization });
+  } catch (error) { next(error); }
+});
+
+router.get('/website/draft', requireSuperAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    const draft = await systemDB.getSetting(draftCmsKey);
+    const published = draft ? null : await systemDB.getSetting(publishedCmsKey);
+    res.json({ success: true, data: {
+      content: normalizeWebsiteCms(draft?.value.content ?? published?.value),
+      revision: draft?.value.revision ?? null,
+    } });
+  } catch {
+    res.status(500).json({ success: false, error: 'Could not load the website draft.' });
+  }
+});
+
+const websiteDraftSchema = z.object({ revision: z.uuid().nullable(), content: websiteCmsSchema });
+
+router.put('/website/draft', requireSuperAdmin, async (req: AuthRequest, res: Response) => {
+  const parsed = websiteDraftSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    res.status(400).json({ success: false, error: `Invalid website draft (${issue.path.join('.')}): ${issue.message}` });
+    return;
+  }
+  try {
+    const revision = uuidv4();
+    const draft = await queryOne(
+      `INSERT INTO system_settings (key, value, value_type, category, label, is_sensitive, updated_by)
+       SELECT $1::varchar, $2::jsonb, 'json', 'cms', 'Website CMS draft', true, $4::varchar
+       WHERE $3::text IS NULL OR EXISTS (SELECT 1 FROM system_settings WHERE key = $1::varchar)
+       ON CONFLICT (key) DO UPDATE
+       SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+       WHERE system_settings.value->>'revision' IS NOT DISTINCT FROM $3::text
+       RETURNING key`,
+      [draftCmsKey, JSON.stringify({ content: parsed.data.content, revision }), parsed.data.revision, req.user!.email]
+    );
+    if (!draft) {
+      res.status(409).json({ success: false, error: 'The website draft changed in another session. Reload the editor before saving again.' });
+      return;
+    }
+    res.json({ success: true, data: { revision } });
+  } catch (err) {
+    console.error('Website CMS draft write failed:', err);
+    res.status(500).json({ success: false, error: 'Could not save the website draft.' });
+  }
+});
+
+router.post('/website/publish', requireSuperAdmin, async (req: AuthRequest, res: Response) => {
+  const revision = z.uuid().safeParse(req.body?.revision);
+  if (!revision.success) {
+    res.status(400).json({ success: false, error: 'Save a website draft before publishing.' });
+    return;
+  }
+  try {
+    const published = await withTransaction(async client => {
+      const { rows: [draft] } = await client.query(
+        'SELECT value FROM system_settings WHERE key = $1 FOR UPDATE', [draftCmsKey]
+      );
+      if (draft?.value.revision !== revision.data) return false;
+      const live = await client.query(
+        `INSERT INTO system_settings (key, value, value_type, category, label, updated_by)
+         VALUES ($1, $2::jsonb, 'json', 'cms', 'Website CMS Content', $3)
+         ON CONFLICT (key) DO UPDATE
+         SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+         WHERE system_settings.value->>'publishedRevision' IS DISTINCT FROM $4::text`,
+        [publishedCmsKey, JSON.stringify({ ...draft.value.content, schemaVersion: 1, publishedRevision: revision.data }), req.user!.email, revision.data]
+      );
+      if (!live.rowCount) return true;
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, actor_email, action, entity_type, entity_id, new_value, ip_address, user_agent)
+         VALUES ($1, $2, 'WEBSITE_CMS_PUBLISHED', 'website_cms', $3, $4::jsonb, $5, $6)`,
+        [req.user!.userId, req.user!.email, publishedCmsKey, JSON.stringify({ revision: revision.data }), req.ip, req.headers['user-agent']]
+      );
+      return true;
+    });
+    if (!published) {
+      res.status(409).json({ success: false, error: 'The saved draft has changed. Reload the editor before publishing.' });
       return;
     }
 
-    const existing = await systemDB.getSetting('website.cms');
-    if (existing) {
-      await systemDB.setSetting('website.cms', payload, req.user?.email || 'admin');
-    } else {
-      await systemDB.createSetting({
-        key: 'website.cms',
-        value: payload,
-        valueType: 'json',
-        category: 'cms',
-        label: 'Website CMS Content',
-        description: 'Dynamic content for Home, About, Blog, and Branding',
-        updatedBy: req.user?.email || 'admin',
-      });
-    }
-
-    await systemDB.logAudit({
-      actorId: req.user?.userId || 'admin',
-      actorEmail: req.user?.email,
-      action: 'WEBSITE_CMS_UPDATED',
-      entityType: 'website_cms',
-      entityId: 'website.cms',
-      newValue: { keys: Object.keys(payload) },
-      ipAddress: req.ip,
-      userAgent: req.headers['user-agent'],
-    });
-
-    res.json({ success: true, data: payload, message: 'Website CMS updated' });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Website CMS publish failed:', err);
+    res.status(500).json({ success: false, error: 'Could not finish publishing the website.' });
   }
 });
 
@@ -114,11 +228,12 @@ router.put('/website', async (req: AuthRequest, res: Response) => {
 // ============================================
 
 // GET /api/admin/settings - all settings grouped by category
-router.get('/settings', async (_req: AuthRequest, res: Response) => {
+router.get('/settings', requireSuperAdmin, async (_req: AuthRequest, res: Response) => {
   try {
     const settings = await systemDB.getAllSettings();
     const grouped: Record<string, any[]> = {};
     for (const s of settings) {
+      if (s.key === draftCmsKey || s.key === publishedCmsKey) continue;
       if (!grouped[s.category]) grouped[s.category] = [];
       grouped[s.category].push({
         key: s.key,
@@ -142,9 +257,13 @@ const updateSettingSchema = z.object({
   note: z.string().max(500).optional()
 });
 
-router.put('/settings/:key', async (req: AuthRequest, res: Response) => {
+router.put('/settings/:key', requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const key = param(req.params.key);
+    if (key === draftCmsKey || key === publishedCmsKey) {
+      res.status(400).json({ success: false, error: 'Manage website content in the Website CMS.' });
+      return;
+    }
     const parsed = updateSettingSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ success: false, error: 'Invalid request body', details: parsed.error.flatten() });
@@ -179,7 +298,7 @@ router.put('/settings/:key', async (req: AuthRequest, res: Response) => {
 
 // POST /api/admin/settings - create a new custom setting (admin-defined toggles)
 const createSettingSchema = z.object({
-  key: z.string().min(3).max(100).regex(/^[a-z][a-z0-9_.]*$/),
+  key: z.string().min(3).max(100).regex(/^[a-z][a-z0-9_.]*$/).refine(key => key !== draftCmsKey && key !== publishedCmsKey),
   value: z.any(),
   valueType: z.enum(['boolean', 'number', 'string', 'json']),
   category: z.string().min(2).max(50),
@@ -187,7 +306,7 @@ const createSettingSchema = z.object({
   description: z.string().max(500).optional()
 });
 
-router.post('/settings', async (req: AuthRequest, res: Response) => {
+router.post('/settings', requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const parsed = createSettingSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -224,9 +343,13 @@ router.post('/settings', async (req: AuthRequest, res: Response) => {
 });
 
 // DELETE /api/admin/settings/:key - remove custom setting
-router.delete('/settings/:key', async (req: AuthRequest, res: Response) => {
+router.delete('/settings/:key', requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const key = param(req.params.key);
+    if (key === draftCmsKey || key === publishedCmsKey) {
+      res.status(400).json({ success: false, error: 'Manage website content in the Website CMS.' });
+      return;
+    }
     const existing = await systemDB.getSetting(key);
     if (!existing) {
       res.status(404).json({ success: false, error: `Setting "${key}" not found` });
@@ -258,31 +381,21 @@ router.delete('/settings/:key', async (req: AuthRequest, res: Response) => {
 
 // POST /api/admin/toggles - quick switch for a known feature
 const toggleSchema = z.object({
-  feature: z.enum([
-    'registration', 'exams', 'proctoring', 'force_camera', 'payments',
-    'admissions', 'counseling', 'maintenance', 'immediate_results',
-    'session_binding', 'block_vpn', 'question_encryption', 'seb'
-  ]),
+  feature: z.enum(['registration', 'exams', 'payments', 'admissions', 'maintenance']),
   enabled: z.boolean()
 });
 
-const TOGGLE_MAP: Record<string, string> = {
-  registration: 'registration.enabled',
-  exams: 'exam.enabled',
-  proctoring: 'exam.proctoring.enabled',
-  force_camera: 'exam.proctoring.force_camera',
-  payments: 'payments.enabled',
-  admissions: 'admission.forms_open',
-  counseling: 'admission.counseling.enabled',
-  maintenance: 'maintenance.mode',
-  immediate_results: 'exam.result.immediate',
-  session_binding: 'exam.security.session_binding.enabled',
-  block_vpn: 'exam.security.block_vpn',
-  question_encryption: 'exam.security.question_encryption.enabled',
-  seb: 'exam.seb.enabled'
-};
+router.get('/toggles', async (req: AuthRequest, res: Response, next) => {
+  try {
+    const settings = new Map((await systemDB.getAllSettings()).map(row => [row.key, row.value]));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, data: { editable: Boolean(req.user?.isSuperAdmin), controls: Object.entries(systemControls).map(([id, control]) => ({
+      id, label: control.label, description: control.description, enabled: controlEnabled(settings.get(control.key), control.initial)
+    })) } });
+  } catch (error) { next(error); }
+});
 
-router.post('/toggles', async (req: AuthRequest, res: Response) => {
+router.post('/toggles', requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const parsed = toggleSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -290,8 +403,12 @@ router.post('/toggles', async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const key = TOGGLE_MAP[parsed.data.feature];
-    const updated = await systemDB.setSetting(key, parsed.data.enabled, req.user?.email || 'admin');
+    const control = systemControls[parsed.data.feature];
+    const key = control.key;
+    const actor = req.user?.email || 'admin';
+    const updated = await systemDB.setSetting(key, parsed.data.enabled, actor);
+    if (!updated) await systemDB.createSetting({ key, value: parsed.data.enabled, valueType: 'boolean', category: 'system',
+      label: control.label, description: control.description, updatedBy: actor });
 
     await systemDB.logAudit({
       actorId: req.user?.userId || 'admin',
@@ -319,7 +436,7 @@ router.post('/toggles', async (req: AuthRequest, res: Response) => {
 // ============================================
 
 // GET /api/admin/errors
-router.get('/errors', async (req: AuthRequest, res: Response) => {
+router.get('/errors', requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const { level, resolved, source, limit, offset } = req.query;
     const logs = await systemDB.getErrorLogs({
@@ -337,7 +454,7 @@ router.get('/errors', async (req: AuthRequest, res: Response) => {
 });
 
 // POST /api/admin/errors/resolve-all (MUST be before :id route to avoid route shadowing)
-router.post('/errors/resolve-all', async (req: AuthRequest, res: Response) => {
+router.post('/errors/resolve-all', requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const source = req.body?.source;
     const count = await systemDB.resolveAllErrors(source, req.user?.email || 'admin');
@@ -357,7 +474,7 @@ router.post('/errors/resolve-all', async (req: AuthRequest, res: Response) => {
 });
 
 // POST /api/admin/errors/:id/resolve
-router.post('/errors/:id/resolve', async (req: AuthRequest, res: Response) => {
+router.post('/errors/:id/resolve', requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     const note = req.body?.note;
@@ -384,7 +501,7 @@ router.get('/audit', async (req: AuthRequest, res: Response) => {
   try {
     const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 100;
     const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
-    const logs = await systemDB.getAuditLogs(limit, offset);
+    const logs = await systemDB.getAuditLogs(limit, offset, req.user!.isSuperAdmin ? null : orgOf(req));
     res.json({ success: true, data: logs });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -394,14 +511,14 @@ router.get('/audit', async (req: AuthRequest, res: Response) => {
 // ============================================
 // SYSTEM HEALTH
 // ============================================
-router.get('/health', async (_req: AuthRequest, res: Response) => {
+router.get('/health', requireSuperAdmin, async (_req: AuthRequest, res: Response) => {
   try {
     const health = await systemDB.getSystemHealth();
 
     // Public settings snapshot so admin sees current master switches
     const settings = await systemDB.getAllSettings();
     const flags: Record<string, any> = {};
-    for (const s of settings) flags[s.key] = s.value;
+    for (const s of settings) if (!s.is_sensitive) flags[s.key] = s.value;
 
     res.json({ success: true, data: { ...health, flags } });
   } catch (err: any) {
@@ -416,7 +533,7 @@ router.get('/health', async (_req: AuthRequest, res: Response) => {
 // GET /api/admin/lms/courses - List all courses (including unpublished)
 router.get('/lms/courses', async (req: AuthRequest, res: Response) => {
   try {
-    const courses = await lmsDB.getCourses(true);
+    const courses = await lmsDB.getCourses(true, orgOf(req));
     res.json({ success: true, data: courses });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -424,7 +541,7 @@ router.get('/lms/courses', async (req: AuthRequest, res: Response) => {
 });
 
 // GET /api/admin/lms/courses/:id - Get course details with sections and lessons
-router.get('/lms/courses/:id', async (req: AuthRequest, res: Response) => {
+router.get('/lms/courses/:id', inOrg('course', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const course = await lmsDB.getCourseById(id);
@@ -468,7 +585,7 @@ router.post('/lms/courses', async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const course = await lmsDB.createCourse(parsed.data);
+    const course = await lmsDB.createCourse({ ...parsed.data, organizationId: orgOf(req) });
     await systemDB.logAudit({
       actorId: req.user?.userId || 'admin',
       actorEmail: req.user?.email,
@@ -487,7 +604,7 @@ router.post('/lms/courses', async (req: AuthRequest, res: Response) => {
 });
 
 // PUT /api/admin/lms/courses/:id - Update a course
-router.put('/lms/courses/:id', async (req: AuthRequest, res: Response) => {
+router.put('/lms/courses/:id', inOrg('course', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const existing = await lmsDB.getCourseById(id);
@@ -517,7 +634,7 @@ router.put('/lms/courses/:id', async (req: AuthRequest, res: Response) => {
 });
 
 // DELETE /api/admin/lms/courses/:id - Delete a course
-router.delete('/lms/courses/:id', async (req: AuthRequest, res: Response) => {
+router.delete('/lms/courses/:id', inOrg('course', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const existing = await lmsDB.getCourseById(id);
@@ -546,7 +663,7 @@ router.delete('/lms/courses/:id', async (req: AuthRequest, res: Response) => {
 });
 
 // POST /api/admin/lms/courses/:id/publish - Publish a course
-router.post('/lms/courses/:id/publish', async (req: AuthRequest, res: Response) => {
+router.post('/lms/courses/:id/publish', inOrg('course', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const existing = await lmsDB.getCourseById(id);
@@ -574,7 +691,7 @@ router.post('/lms/courses/:id/publish', async (req: AuthRequest, res: Response) 
 });
 
 // POST /api/admin/lms/courses/:id/unpublish - Unpublish a course
-router.post('/lms/courses/:id/unpublish', async (req: AuthRequest, res: Response) => {
+router.post('/lms/courses/:id/unpublish', inOrg('course', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const existing = await lmsDB.getCourseById(id);
@@ -606,9 +723,9 @@ router.post('/lms/courses/:id/unpublish', async (req: AuthRequest, res: Response
 // ============================================
 
 // GET /api/admin/lms/courses/:courseId/sections - List sections (with lessons) for a course
-router.get('/lms/courses/:courseId/sections', async (req: AuthRequest, res: Response) => {
+router.get('/lms/courses/:courseId/sections', inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
+    const courseId = res.locals.owner.courseId;
     const sections = await lmsDB.getSectionsByCourseId(courseId);
     const sectionsWithLessons = await Promise.all(
       sections.map(async (section: any) => ({
@@ -623,7 +740,7 @@ router.get('/lms/courses/:courseId/sections', async (req: AuthRequest, res: Resp
 });
 
 // GET /api/admin/lms/sections/:sectionId - Get single section with course and lessons
-router.get('/lms/sections/:sectionId', async (req: AuthRequest, res: Response) => {
+router.get('/lms/sections/:sectionId', inOrg('section', 'params.sectionId'), async (req: AuthRequest, res: Response) => {
   try {
     const sectionId = Array.isArray(req.params.sectionId) ? req.params.sectionId[0] : req.params.sectionId;
     const section = await lmsDB.getSectionById(sectionId);
@@ -642,9 +759,9 @@ router.get('/lms/sections/:sectionId', async (req: AuthRequest, res: Response) =
 });
 
 // POST /api/admin/lms/courses/:courseId/sections - Create a new section
-router.post('/lms/courses/:courseId/sections', async (req: AuthRequest, res: Response) => {
+router.post('/lms/courses/:courseId/sections', inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
-    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
+    const courseId = res.locals.owner.courseId;
     const { title, description, orderIndex } = req.body;
 
     if (!title) {
@@ -673,7 +790,7 @@ router.post('/lms/courses/:courseId/sections', async (req: AuthRequest, res: Res
 });
 
 // PUT /api/admin/lms/sections/:sectionId - Update section details
-router.put('/lms/sections/:sectionId', async (req: AuthRequest, res: Response) => {
+router.put('/lms/sections/:sectionId', inOrg('section', 'params.sectionId'), async (req: AuthRequest, res: Response) => {
   try {
     const sectionId = Array.isArray(req.params.sectionId) ? req.params.sectionId[0] : req.params.sectionId;
     const { title, description, orderIndex } = req.body;
@@ -707,7 +824,7 @@ router.put('/lms/sections/:sectionId', async (req: AuthRequest, res: Response) =
 });
 
 // DELETE /api/admin/lms/sections/:sectionId - Delete a section
-router.delete('/lms/sections/:sectionId', async (req: AuthRequest, res: Response) => {
+router.delete('/lms/sections/:sectionId', inOrg('section', 'params.sectionId'), async (req: AuthRequest, res: Response) => {
   try {
     const sectionId = Array.isArray(req.params.sectionId) ? req.params.sectionId[0] : req.params.sectionId;
 
@@ -734,10 +851,11 @@ router.delete('/lms/sections/:sectionId', async (req: AuthRequest, res: Response
 // ============================================
 
 // POST /api/admin/lms/sections/:sectionId/lessons - Create a lesson in a section
-router.post('/lms/sections/:sectionId/lessons', async (req: AuthRequest, res: Response) => {
+router.post('/lms/sections/:sectionId/lessons', inOrg('section', 'params.sectionId'), async (req: AuthRequest, res: Response) => {
   try {
     const sectionId = Array.isArray(req.params.sectionId) ? req.params.sectionId[0] : req.params.sectionId;
-    const { courseId, title, type, videoUrl, duration, liveClassType, liveScheduledAt, liveMeetingUrl, liveStatus, recordingUrl, isFree, notesPdfUrl, dppPdfUrl, playbackHlsUrl, customRtmpUrl, liveStreamKey } = req.body;
+    const courseId = res.locals.owner.courseId; // from the section, never from the body
+    const { title, type, videoUrl, duration, liveClassType, liveScheduledAt, liveMeetingUrl, liveStatus, recordingUrl, isFree, notesPdfUrl, dppPdfUrl, playbackHlsUrl, customRtmpUrl, liveStreamKey } = req.body;
 
     if (!title) {
       res.status(400).json({ success: false, error: 'Lesson title is required' });
@@ -748,7 +866,7 @@ router.post('/lms/sections/:sectionId/lessons', async (req: AuthRequest, res: Re
     const lesson = await lmsDB.createLesson({
       id,
       sectionId,
-      courseId: courseId || '',
+      courseId,
       title: title.trim(),
       type: type || 'video',
       videoUrl: videoUrl || '',
@@ -787,7 +905,7 @@ router.post('/lms/sections/:sectionId/lessons', async (req: AuthRequest, res: Re
 });
 
 // GET /api/admin/lms/lessons/:lessonId - Get a single lesson
-router.get('/lms/lessons/:lessonId', async (req: AuthRequest, res: Response) => {
+router.get('/lms/lessons/:lessonId', inOrg('lesson', 'params.lessonId'), async (req: AuthRequest, res: Response) => {
   try {
     const lessonId = Array.isArray(req.params.lessonId) ? req.params.lessonId[0] : req.params.lessonId;
     const lesson = await lmsDB.getLessonById(lessonId);
@@ -802,7 +920,7 @@ router.get('/lms/lessons/:lessonId', async (req: AuthRequest, res: Response) => 
 });
 
 // PUT /api/admin/lms/lessons/:lessonId - Update a lesson
-router.put('/lms/lessons/:lessonId', async (req: AuthRequest, res: Response) => {
+router.put('/lms/lessons/:lessonId', inOrg('lesson', 'params.lessonId'), async (req: AuthRequest, res: Response) => {
   try {
     const lessonId = Array.isArray(req.params.lessonId) ? req.params.lessonId[0] : req.params.lessonId;
 
@@ -826,7 +944,7 @@ router.put('/lms/lessons/:lessonId', async (req: AuthRequest, res: Response) => 
 });
 
 // DELETE /api/admin/lms/lessons/:lessonId - Delete a lesson
-router.delete('/lms/lessons/:lessonId', async (req: AuthRequest, res: Response) => {
+router.delete('/lms/lessons/:lessonId', inOrg('lesson', 'params.lessonId'), async (req: AuthRequest, res: Response) => {
   try {
     const lessonId = Array.isArray(req.params.lessonId) ? req.params.lessonId[0] : req.params.lessonId;
 
@@ -849,7 +967,7 @@ router.delete('/lms/lessons/:lessonId', async (req: AuthRequest, res: Response) 
 });
 
 // POST /api/admin/lms/lessons/:lessonId/live-stream-credentials - Generate OBS stream credentials
-router.post('/lms/lessons/:lessonId/live-stream-credentials', async (req: AuthRequest, res: Response) => {
+router.post('/lms/lessons/:lessonId/live-stream-credentials', inOrg('lesson', 'params.lessonId'), async (req: AuthRequest, res: Response) => {
   try {
     const lessonId = Array.isArray(req.params.lessonId) ? req.params.lessonId[0] : req.params.lessonId;
 
@@ -898,7 +1016,7 @@ router.post('/lms/lessons/:lessonId/live-stream-credentials', async (req: AuthRe
 });
 
 // POST /api/admin/lms/lessons/:lessonId/live-status - Update live status
-router.post('/lms/lessons/:lessonId/live-status', async (req: AuthRequest, res: Response) => {
+router.post('/lms/lessons/:lessonId/live-status', inOrg('lesson', 'params.lessonId'), async (req: AuthRequest, res: Response) => {
   try {
     const lessonId = Array.isArray(req.params.lessonId) ? req.params.lessonId[0] : req.params.lessonId;
     const { status, recordingUrl } = req.body;
@@ -923,7 +1041,7 @@ router.post('/lms/lessons/:lessonId/live-status', async (req: AuthRequest, res: 
 // ============================================
 
 // POST /api/admin/emergency/clear-cache - flush Redis session cache
-router.post('/emergency/clear-cache', async (req: AuthRequest, res: Response) => {
+router.post('/emergency/clear-cache', requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const { redis } = await import('../config/redis');
     if (redis && redis.flushdb) {
@@ -943,7 +1061,7 @@ router.post('/emergency/clear-cache', async (req: AuthRequest, res: Response) =>
 });
 
 // POST /api/admin/emergency/refresh-analytics
-router.post('/emergency/refresh-analytics', async (req: AuthRequest, res: Response) => {
+router.post('/emergency/refresh-analytics', requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     await systemDB.refreshAnalyticsSafe();
     await systemDB.logAudit({
@@ -982,7 +1100,7 @@ const createQuestionPaperSchema = z.object({
   decryptableUntil: z.string().datetime().optional()
 });
 
-router.post('/exam-security/question-papers', async (req: AuthRequest, res: Response) => {
+router.post('/exam-security/question-papers', inOrg('course', 'body.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const parsed = createQuestionPaperSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1048,7 +1166,7 @@ router.post('/exam-security/question-papers', async (req: AuthRequest, res: Resp
 });
 
 // GET /api/admin/exam-security/question-papers/:examId - List question papers for exam
-router.get('/exam-security/question-papers/:examId', async (req: AuthRequest, res: Response) => {
+router.get('/exam-security/question-papers/:examId', inOrg('course', 'params.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const examId = param(req.params.examId);
     const papers = await examSecurityDB.getQuestionPapers(examId);
@@ -1059,7 +1177,7 @@ router.get('/exam-security/question-papers/:examId', async (req: AuthRequest, re
 });
 
 // POST /api/admin/exam-security/question-papers/:id/activate - Activate question paper
-router.post('/exam-security/question-papers/:id/activate', async (req: AuthRequest, res: Response) => {
+router.post('/exam-security/question-papers/:id/activate', inOrg('questionPaper', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     await examSecurityDB.activateQuestionPaper(id, req.user?.email || 'admin');
@@ -1078,6 +1196,28 @@ router.post('/exam-security/question-papers/:id/activate', async (req: AuthReque
 });
 
 // SEB CONFIGURATIONS
+// A config without an exam applies to every organization, so only platform super-admins may manage those.
+async function sebExamInOrg(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  if (req.body?.examId) return inOrg('course', 'body.examId')(req, res, next);
+  requireSuperAdmin(req, res, next);
+}
+
+async function sebConfigInOrg(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const id = param(req.params.id);
+    if (!(await ownerOf('sebConfig', id))) {
+      const config = await examSecurityDB.getSebConfigById(id);
+      if (config && !config.exam_id) {
+        requireSuperAdmin(req, res, next);
+        return;
+      }
+    }
+    await inOrg('sebConfig', 'params.id')(req, res, next);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}
+
 // POST /api/admin/exam-security/seb-configs - Create SEB config
 const createSebConfigSchema = z.object({
   name: z.string().min(2).max(100),
@@ -1103,7 +1243,7 @@ const createSebConfigSchema = z.object({
   isActive: z.boolean().default(true)
 });
 
-router.post('/exam-security/seb-configs', async (req: AuthRequest, res: Response) => {
+router.post('/exam-security/seb-configs', sebExamInOrg, async (req: AuthRequest, res: Response) => {
   try {
     const parsed = createSebConfigSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1139,7 +1279,7 @@ router.get('/exam-security/seb-configs', async (req: AuthRequest, res: Response)
   try {
     const examId = req.query.examId as string | undefined;
     const centerCode = req.query.centerCode as string | undefined;
-    const configs = await examSecurityDB.getSebConfigs(examId, centerCode);
+    const configs = await examSecurityDB.getSebConfigs(examId, centerCode, orgOf(req));
     res.json({ success: true, data: configs });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -1147,7 +1287,7 @@ router.get('/exam-security/seb-configs', async (req: AuthRequest, res: Response)
 });
 
 // GET /api/admin/exam-security/seb-configs/:id - Get SEB config
-router.get('/exam-security/seb-configs/:id', async (req: AuthRequest, res: Response) => {
+router.get('/exam-security/seb-configs/:id', sebConfigInOrg, async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     const config = await examSecurityDB.getSebConfigById(id);
@@ -1162,7 +1302,7 @@ router.get('/exam-security/seb-configs/:id', async (req: AuthRequest, res: Respo
 });
 
 // PUT /api/admin/exam-security/seb-configs/:id - Update SEB config
-router.put('/exam-security/seb-configs/:id', async (req: AuthRequest, res: Response) => {
+router.put('/exam-security/seb-configs/:id', sebConfigInOrg, inOrg('course', 'body.examId', { optional: true }), async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     await examSecurityDB.updateSebConfig(id, req.body);
@@ -1182,7 +1322,7 @@ router.put('/exam-security/seb-configs/:id', async (req: AuthRequest, res: Respo
 });
 
 // DELETE /api/admin/exam-security/seb-configs/:id - Delete SEB config
-router.delete('/exam-security/seb-configs/:id', async (req: AuthRequest, res: Response) => {
+router.delete('/exam-security/seb-configs/:id', sebConfigInOrg, async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     await examSecurityDB.deleteSebConfig(id);
@@ -1202,7 +1342,7 @@ router.delete('/exam-security/seb-configs/:id', async (req: AuthRequest, res: Re
 
 // PROCTOR AUDIT LOGS
 // GET /api/admin/exam-security/proctor-logs/:attemptId - Get proctor audit logs for attempt
-router.get('/exam-security/proctor-logs/:attemptId', async (req: AuthRequest, res: Response) => {
+router.get('/exam-security/proctor-logs/:attemptId', inOrg('attempt', 'params.attemptId'), async (req: AuthRequest, res: Response) => {
   try {
     const attemptId = param(req.params.attemptId);
     const logs = await examSecurityDB.getProctorAuditLogs(attemptId);
@@ -1213,7 +1353,7 @@ router.get('/exam-security/proctor-logs/:attemptId', async (req: AuthRequest, re
 });
 
 // GET /api/admin/exam-security/proctor-logs/exam/:examId - Get proctor audit logs for exam
-router.get('/exam-security/proctor-logs/exam/:examId', async (req: AuthRequest, res: Response) => {
+router.get('/exam-security/proctor-logs/exam/:examId', inOrg('exam', 'params.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const examId = param(req.params.examId);
     const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 500;
@@ -1225,7 +1365,7 @@ router.get('/exam-security/proctor-logs/exam/:examId', async (req: AuthRequest, 
 });
 
 // GET /api/admin/exam-security/proctor-logs/:attemptId/verify - Verify audit chain integrity
-router.get('/exam-security/proctor-logs/:attemptId/verify', async (req: AuthRequest, res: Response) => {
+router.get('/exam-security/proctor-logs/:attemptId/verify', inOrg('attempt', 'params.attemptId'), async (req: AuthRequest, res: Response) => {
   try {
     const attemptId = param(req.params.attemptId);
     const verification = await examSecurityDB.verifyAuditChain(attemptId);
@@ -1238,7 +1378,7 @@ router.get('/exam-security/proctor-logs/:attemptId/verify', async (req: AuthRequ
 
 // EXAM SESSIONS (Device binding)
 // GET /api/admin/exam-security/sessions/:attemptId - Get exam session
-router.get('/exam-security/sessions/:attemptId', async (req: AuthRequest, res: Response) => {
+router.get('/exam-security/sessions/:attemptId', inOrg('attempt', 'params.attemptId'), async (req: AuthRequest, res: Response) => {
   try {
     const attemptId = param(req.params.attemptId);
     const session = await examSecurityDB.getExamSessionByAttempt(attemptId);
@@ -1253,7 +1393,7 @@ router.get('/exam-security/sessions/:attemptId', async (req: AuthRequest, res: R
 });
 
 // GET /api/admin/exam-security/sessions/exam/:examId - Get all exam sessions for exam
-router.get('/exam-security/sessions/exam/:examId', async (req: AuthRequest, res: Response) => {
+router.get('/exam-security/sessions/exam/:examId', inOrg('exam', 'params.examId'), async (req: AuthRequest, res: Response) => {
   try {
     const examId = param(req.params.examId);
     const sessions = await examSecurityDB.getProctorAuditLogsByExam(examId); // Reusing for now
@@ -1270,7 +1410,7 @@ router.get('/exam-security/sessions/exam/:examId', async (req: AuthRequest, res:
 // GET /api/admin/users - List all users with basic info
 router.get('/users', async (req: AuthRequest, res: Response) => {
   try {
-    const users = await authDB.getAllUsers();
+    const users = await authDB.getAllUsers(orgOf(req));
     const actorOrg = req.user?.organizationId || 'default-org';
     const filtered = users.filter((u: any) => !u.organizationId || u.organizationId === actorOrg);
     res.json({ success: true, data: filtered });
@@ -1368,7 +1508,8 @@ router.post('/users', async (req: AuthRequest, res: Response) => {
       role: parsed.data.role as 'student' | 'faculty' | 'admin',
       targetExam: parsed.data.targetExam || '',
       isEmailVerified: false,
-      isActive: true
+      isActive: true,
+      organizationId: orgOf(req)
     });
 
     await systemDB.logAudit({
@@ -1409,24 +1550,19 @@ router.put('/users/:id', async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    const existing = await authDB.getUserById(userId);
-    if (!existing) {
-      res.status(404).json({ success: false, error: 'User not found' });
-      return;
-    }
-    const actorOrg = req.user?.organizationId || 'default-org';
-    if (existing.organizationId && existing.organizationId !== actorOrg) {
-      res.status(403).json({ success: false, error: 'Cross-organization access denied' });
+    const { user: existing, failure } = await loadManagedUser(req, userId);
+    if (failure) {
+      res.status(failure.status).json(failure.body);
       return;
     }
 
     await authDB.updateProfile(userId, {
       fullName: parsed.data.fullName,
       mobile: parsed.data.mobile,
-      role: parsed.data.role,
       targetExam: parsed.data.targetExam,
       isActive: parsed.data.isActive
     });
+    if (parsed.data.role) await authDB.updateUserRole(userId, parsed.data.role);
 
     await systemDB.logAudit({
       actorId: req.user?.userId || 'admin',
@@ -1449,14 +1585,9 @@ router.put('/users/:id', async (req: AuthRequest, res: Response) => {
 router.delete('/users/:id', async (req: AuthRequest, res: Response) => {
   try {
     const userId = param(req.params.id);
-    const existing = await authDB.getUserById(userId);
-    if (!existing) {
-      res.status(404).json({ success: false, error: 'User not found' });
-      return;
-    }
-    const actorOrg = req.user?.organizationId || 'default-org';
-    if (existing.organizationId && existing.organizationId !== actorOrg) {
-      res.status(403).json({ success: false, error: 'Cross-organization access denied' });
+    const { user: existing, failure } = await loadManagedUser(req, userId);
+    if (failure) {
+      res.status(failure.status).json(failure.body);
       return;
     }
 
@@ -1632,26 +1763,32 @@ router.post('/enrollments', async (req: AuthRequest, res: Response) => {
 // DELETE /api/admin/enrollments - Remove enrollment
 const deleteEnrollmentSchema = z.object({
   userId: z.string().uuid(),
-  courseId: z.string().uuid()
+  courseId: z.string().min(1).max(100)
 });
 
-router.delete('/enrollments', async (req: AuthRequest, res: Response) => {
+const updateEnrollmentSchema = deleteEnrollmentSchema.extend({ status: z.enum(['ACTIVE', 'CANCELLED']) });
+
+router.patch('/enrollments', changeEnrollmentStatus);
+
+router.delete('/enrollments', changeEnrollmentStatus);
+
+async function changeEnrollmentStatus(req: AuthRequest, res: Response) {
   try {
-    const parsed = deleteEnrollmentSchema.safeParse(req.body);
+    const parsed = updateEnrollmentSchema.safeParse(req.method === 'DELETE' ? { ...req.body, status: 'CANCELLED' } : req.body);
     if (!parsed.success) {
       res.status(400).json({ success: false, error: 'Invalid request', details: parsed.error.flatten() });
       return;
     }
 
     const target = await loadUserInOrg(parsed.data.userId, orgOf(req));
-    const failure = target.failure || (await loadCourseInOrg(parsed.data.courseId, orgOf(req))).failure;
+    const { course, failure } = target.failure ? { failure: target.failure, course: undefined } : await loadCourseInOrg(parsed.data.courseId, orgOf(req));
     if (failure) {
       res.status(failure.status).json(failure.body);
       return;
     }
 
-    const removed = await lmsDB.deleteEnrollment(parsed.data.userId, parsed.data.courseId, orgOf(req));
-    if (!removed) {
+    const updated = await lmsDB.updateEnrollmentStatus(parsed.data.userId, course.id, orgOf(req), parsed.data.status);
+    if (!updated) {
       res.status(404).json({ success: false, error: 'Enrollment not found' });
       return;
     }
@@ -1659,19 +1796,19 @@ router.delete('/enrollments', async (req: AuthRequest, res: Response) => {
     await systemDB.logAudit({
       actorId: req.user?.userId || 'admin',
       actorEmail: req.user?.email,
-      action: 'ENROLLMENT_DELETED',
+      action: 'ENROLLMENT_STATUS_UPDATED',
       entityType: 'enrollment',
       entityId: `${parsed.data.userId}-${parsed.data.courseId}`,
-      newValue: { userId: parsed.data.userId, courseId: parsed.data.courseId },
+      newValue: parsed.data,
       ipAddress: req.ip,
       userAgent: req.headers['user-agent']
     });
 
-    res.json({ success: true, message: 'Enrollment removed successfully' });
+    res.json({ success: true, data: parsed.data, message: 'Enrollment status updated' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
-});
+}
 
 // ============================================
 // COURSE STATS (for dashboard)
@@ -1680,7 +1817,7 @@ router.delete('/enrollments', async (req: AuthRequest, res: Response) => {
 // GET /api/admin/courses/stats - Get course statistics
 router.get('/courses/stats', async (req: AuthRequest, res: Response) => {
   try {
-    const courses = (await lmsDB.getCourses(true)).filter((c: any) => belongsToOrg(c, orgOf(req)));
+    const courses = await lmsDB.getCourses(true, orgOf(req));
     const stats = await lmsDB.getSystemStats(orgOf(req));
 
     res.json({

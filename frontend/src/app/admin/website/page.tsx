@@ -1,10 +1,11 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Plus, Trash2, Save, ExternalLink } from 'lucide-react';
+import { Eye, Plus, Trash2, Save, ExternalLink } from 'lucide-react';
 import Link from 'next/link';
 import { adminApi } from '@/services/api';
-import RichTextEditor from '@/components/RichTextEditor';
+import WebsiteArticleBody from '@/components/WebsiteArticleBody';
+import { starterArticles } from '@/services/websiteArticles';
 import {
   Container,
   Card,
@@ -15,6 +16,7 @@ import {
   LoadingState,
   PageHeader,
   Tabs,
+  Modal,
 } from '@/components/ui/design-system';
 
 interface BlogPost {
@@ -22,7 +24,9 @@ interface BlogPost {
   title: string;
   excerpt: string;
   content: string;
-  imageUrl?: string;
+  imageUrl: string;
+  tags: string[];
+  format: 'text' | 'html';
   author: string;
   category: 'exam' | 'strategy' | 'career';
   readTime: string;
@@ -30,7 +34,6 @@ interface BlogPost {
 }
 
 interface WebsiteCmsData {
-  blogs?: BlogPost[];
   branding: {
     siteName: string;
     tagline: string;
@@ -87,7 +90,11 @@ const DEFAULT_CMS: WebsiteCmsData = {
 export default function AdminWebsiteCmsPage() {
   const [cms, setCms] = useState<WebsiteCmsData>(DEFAULT_CMS);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [busy, setBusy] = useState<'save' | 'publish'>();
+  const [revision, setRevision] = useState<string | null>(null);
+  const [saved, setSaved] = useState<WebsiteCmsData>();
+  const [preview, setPreview] = useState(false);
+  const [confirmPublish, setConfirmPublish] = useState(false);
   const [activeTab, setActiveTab] = useState<'home' | 'about' | 'blog' | 'branding'>('home');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -95,15 +102,19 @@ export default function AdminWebsiteCmsPage() {
   useEffect(() => {
     const load = async () => {
       try {
-        const res = await adminApi.getWebsiteCms();
-        if (res?.success && res.data) {
-          setCms({
-            branding: { ...DEFAULT_CMS.branding, ...(res.data.branding || {}) },
-            home: { ...DEFAULT_CMS.home, ...(res.data.home || {}) },
-            about: { ...DEFAULT_CMS.about, ...(res.data.about || {}) },
-            blogPosts: Array.isArray(res.data.blogPosts) ? res.data.blogPosts : [],
-          });
-        }
+        const { data } = await adminApi.getWebsiteDraft();
+        const content = data.content;
+        const snapshot = {
+          branding: { ...DEFAULT_CMS.branding, ...content?.branding },
+          home: { ...DEFAULT_CMS.home, ...content?.home },
+          about: { ...DEFAULT_CMS.about, ...content?.about },
+          blogPosts: !data.revision && (!content || content.useStarterArticles)
+            ? starterArticles.map(post => ({ ...post, imageUrl: post.imageUrl ?? '', format: 'text' as const }))
+            : content?.blogPosts ?? [],
+        };
+        setCms(snapshot);
+        setSaved(snapshot);
+        setRevision(data.revision);
       } catch (e: any) {
         setError(e.message || 'Failed to load Website CMS');
       } finally {
@@ -114,26 +125,43 @@ export default function AdminWebsiteCmsPage() {
   }, []);
 
   const handleSave = async () => {
-    setSaving(true);
+    setBusy('save');
     setError(null);
+    setMessage(null);
     try {
-      const res = await adminApi.updateWebsiteCms(cms);
-      if (res?.success) {
-        setMessage('Website CMS saved! Changes are live on the public website.');
-        setTimeout(() => setMessage(null), 4000);
-      } else {
-        setError(res?.error || 'Failed to save');
-      }
+      const { data } = await adminApi.saveWebsiteDraft(cms, revision);
+      setRevision(data.revision);
+      setSaved(cms);
+      setMessage('Draft saved. The public website is unchanged.');
     } catch (e: any) {
       setError(e.message || 'Failed to save Website CMS');
     } finally {
-      setSaving(false);
+      setBusy(undefined);
+    }
+  };
+
+  const handlePublish = async () => {
+    if (!revision || cms !== saved || busy) return;
+    setBusy('publish');
+    setError(null);
+    setMessage(null);
+    try {
+      await adminApi.publishWebsiteDraft(revision);
+      setMessage('Website published.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not publish the website.');
+    } finally {
+      setBusy(undefined);
+      setConfirmPublish(false);
     }
   };
 
   const addBlogPost = () => {
     const newPost: BlogPost = {
-      id: `post-${Date.now()}`,
+      id: `article-${crypto.randomUUID()}`,
+      imageUrl: '',
+      tags: [],
+      format: 'text',
       title: 'New Article Title',
       excerpt: 'Short summary shown on the blog card...',
       content: 'Write the full article content here...',
@@ -166,7 +194,7 @@ export default function AdminWebsiteCmsPage() {
     <Container size="xl" className="space-y-6">
       <PageHeader
         title="Website CMS"
-        description="Control your public website content (Home, About, Blog, Branding) dynamically."
+        description="Edit the platform’s public Home, About, Blog, and footer content."
         action={
           <div className="flex items-center gap-2">
             <Link
@@ -176,9 +204,14 @@ export default function AdminWebsiteCmsPage() {
             >
               View Website <ExternalLink className="w-3.5 h-3.5" />
             </Link>
-            <Button variant="primary" size="sm" onClick={handleSave} loading={saving}>
-              <Save className="w-4 h-4 mr-1.5" />
-              Save All Changes
+            <Button type="button" variant="secondary" size="sm" onClick={() => setPreview(true)} disabled={!saved}>
+              <Eye className="size-4" /> Preview
+            </Button>
+            <Button type="button" variant="secondary" size="sm" onClick={handleSave} loading={busy === 'save'} disabled={!saved || !!busy}>
+              <Save className="size-4" /> Save draft
+            </Button>
+            <Button type="button" size="sm" onClick={() => setConfirmPublish(true)} disabled={!revision || cms !== saved || !!busy}>
+              Publish
             </Button>
           </div>
         }
@@ -191,9 +224,9 @@ export default function AdminWebsiteCmsPage() {
         </Alert>
       )}
 
-      <Tabs
+      {saved && <Tabs
         activeKey={activeTab}
-        onChange={(k) => setActiveTab(k as any)}
+        onChange={(key) => setActiveTab(key as typeof activeTab)}
         variant="line"
         items={[
           {
@@ -278,7 +311,7 @@ export default function AdminWebsiteCmsPage() {
               <div className="space-y-4 mt-4">
                 <div className="flex justify-between items-center">
                   <p className="text-xs text-slate-500">
-                    When empty, the public Blog page shows default starter articles. Add posts here to override dynamically.
+                    Changes to articles go live after publishing.
                   </p>
                   <Button variant="primary" size="sm" onClick={addBlogPost}>
                     <Plus className="w-4 h-4 mr-1.5" />
@@ -336,151 +369,14 @@ export default function AdminWebsiteCmsPage() {
                       value={post.excerpt}
                       onChange={(e) => updatePost(idx, { excerpt: e.target.value })}
                     />
+                    <Input label="Cover image URL" type="url" value={post.imageUrl} onChange={(e) => updatePost(idx, { imageUrl: e.target.value })} />
+                    <Input label="Tags (comma separated)" defaultValue={post.tags.join(', ')}
+                      onChange={(e) => updatePost(idx, { tags: e.target.value.split(',').map(tag => tag.trim()).filter(Boolean) })} />
                     <Textarea
-                      label="Full Content"
+                      label={post.format === 'html' ? 'Article content (HTML)' : 'Article content'}
                       value={post.content}
                       onChange={(e) => updatePost(idx, { content: e.target.value })}
                     />
-                  </Card>
-                ))}
-              </div>
-            ),
-          },
-          {
-            key: 'blogs',
-            label: `Blogs (${cms.blogs?.length || 0})`,
-            children: (
-              <div className="mt-4 space-y-4">
-                <div className="flex justify-end">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() =>
-                      setCms({
-                        ...cms,
-                        blogs: [
-                          {
-                            id: `blog-${Date.now()}`,
-                            title: 'New Blog Post',
-                            excerpt: '',
-                            content: '',
-                            imageUrl: '',
-                            author: 'Editorial Team',
-                            category: 'strategy',
-                            readTime: '5 min read',
-                            date: new Date().toISOString().split('T')[0],
-                          },
-                          ...(cms.blogs || []),
-                        ],
-                      })
-                    }
-                  >
-                    <Plus className="w-4 h-4 mr-1.5" />
-                    Add Blog Post
-                  </Button>
-                </div>
-
-                {(cms.blogs || []).map((blog, idx) => (
-                  <Card key={blog.id || idx} className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold text-slate-800">
-                        {blog.title || `Blog #${idx + 1}`}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCms({
-                            ...cms,
-                            blogs: (cms.blogs || []).filter((_, i) => i !== idx),
-                          })
-                        }
-                        className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <div className="grid sm:grid-cols-2 gap-4">
-                      <Input
-                        label="Title"
-                        value={blog.title}
-                        onChange={(e) => {
-                          const updated = [...(cms.blogs || [])];
-                          updated[idx] = { ...blog, title: e.target.value };
-                          setCms({ ...cms, blogs: updated });
-                        }}
-                      />
-                      <Input
-                        label="Cover Image URL"
-                        placeholder="https://..."
-                        value={blog.imageUrl || ''}
-                        onChange={(e) => {
-                          const updated = [...(cms.blogs || [])];
-                          updated[idx] = { ...blog, imageUrl: e.target.value };
-                          setCms({ ...cms, blogs: updated });
-                        }}
-                      />
-                      <Input
-                        label="Author"
-                        value={blog.author}
-                        onChange={(e) => {
-                          const updated = [...(cms.blogs || [])];
-                          updated[idx] = { ...blog, author: e.target.value };
-                          setCms({ ...cms, blogs: updated });
-                        }}
-                      />
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
-                          <select
-                            value={blog.category}
-                            onChange={(e) => {
-                              const updated = [...(cms.blogs || [])];
-                              updated[idx] = { ...blog, category: e.target.value as BlogPost['category'] };
-                              setCms({ ...cms, blogs: updated });
-                            }}
-                            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
-                          >
-                            <option value="exam">Exam</option>
-                            <option value="strategy">Strategy</option>
-                            <option value="career">Career</option>
-                          </select>
-                        </div>
-                        <Input
-                          label="Read Time"
-                          value={blog.readTime}
-                          onChange={(e) => {
-                            const updated = [...(cms.blogs || [])];
-                            updated[idx] = { ...blog, readTime: e.target.value };
-                            setCms({ ...cms, blogs: updated });
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <Textarea
-                      label="Short Excerpt"
-                      value={blog.excerpt}
-                      onChange={(e) => {
-                        const updated = [...(cms.blogs || [])];
-                        updated[idx] = { ...blog, excerpt: e.target.value };
-                        setCms({ ...cms, blogs: updated });
-                      }}
-                    />
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        Article Content (Rich Text)
-                      </label>
-                      <RichTextEditor
-                        value={blog.content || ''}
-                        onChange={(html) => {
-                          const updated = [...(cms.blogs || [])];
-                          updated[idx] = { ...blog, content: html };
-                          setCms({ ...cms, blogs: updated });
-                        }}
-                      />
-                    </div>
                   </Card>
                 ))}
               </div>
@@ -517,7 +413,44 @@ export default function AdminWebsiteCmsPage() {
             ),
           },
         ]}
-      />
+      />}
+      <Modal open={preview} onClose={() => setPreview(false)} title="Website preview" description="Preview of your current edits." size="full">
+        <div className="space-y-5">
+          <section className="rounded-2xl bg-slate-950 p-5 text-white">
+            <h3 className="text-white">{cms.home.heroHeadline} <span className="text-indigo-200">{cms.home.heroHighlight}</span></h3>
+            <p className="mt-2">{cms.home.heroSubtext}</p>
+            <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {Object.entries({ Learners: cms.home.statLearners, Courses: cms.home.statCourses, Centers: cms.home.statCenters, Uptime: cms.home.statUptime }).map(([label, value]) =>
+                <div key={label}><dt className="text-indigo-200">{label}</dt><dd>{value}</dd></div>)}
+            </dl>
+          </section>
+          <Card className="space-y-2">
+            <h3>{cms.about.heroTitle}</h3>
+            <p>{cms.about.heroSubtitle}</p>
+            <h4>Mission</h4><p>{cms.about.mission}</p>
+            <h4>Vision</h4><p>{cms.about.vision}</p>
+          </Card>
+          <Card className="space-y-3">
+            <h3>Blog</h3>
+            {cms.blogPosts.length === 0 && <p>No articles.</p>}
+            {cms.blogPosts.map(post => <details key={post.id} className="border-t border-slate-200 pt-3">
+              <summary className="cursor-pointer font-semibold">{post.title || 'Untitled article'}</summary>
+              <p className="mt-2 text-slate-600">{[post.author, post.category, post.date, post.readTime].filter(Boolean).join(' · ')}</p>
+              {post.imageUrl && /^https?:\/\//i.test(post.imageUrl) && <img src={post.imageUrl} alt="" className="mt-2 max-h-48 rounded-lg object-contain" />}
+              <p className="my-2">{post.excerpt}</p>
+              <WebsiteArticleBody content={post.content} format={post.format} />
+            </details>)}
+          </Card>
+          <Card><h3>{cms.branding.siteName}</h3><p>{cms.branding.tagline}</p><p>{cms.branding.supportEmail} · {cms.branding.city}</p></Card>
+        </div>
+      </Modal>
+      <Modal open={confirmPublish} onClose={() => { if (!busy) setConfirmPublish(false); }} title="Publish website" size="sm">
+        <p>This replaces the live Home, About, Blog, and footer content with your saved draft.</p>
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <Button variant="secondary" onClick={() => setConfirmPublish(false)} disabled={!!busy}>Cancel</Button>
+          <Button onClick={handlePublish} loading={busy === 'publish'}>Publish website</Button>
+        </div>
+      </Modal>
     </Container>
   );
 }

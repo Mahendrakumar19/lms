@@ -1,0 +1,45 @@
+.admin-typography {
+  --admin-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --admin-title-size: 1.5rem;
+  --admin-section-size: 1.125rem;
+  --admin-body-size: 0.875rem;
+  --admin-caption-size: 0.75rem;
+  font: 400 var(--admin-body-size)/1.5 var(--admin-font);
+}
+
+@media (min-width: 640px) {
+  .admin-typography {
+    --admin-title-size: 1.875rem;
+  }
+}
+
+.admin-typography :is(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--admin-font);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.admin-typography h1 {
+  font-size: var(--admin-title-size);
+}
+
+.admin-typography :is(h2, h3) {
+  font-size: var(--admin-section-size);
+}
+
+.admin-typography :is(h4, h5, h6, .admin-subheading, label) {
+  font-size: var(--admin-body-size);
+  line-height: 1.5;
+  letter-spacing: normal;
+}
+
+.admin-typography label {
+  font-weight: 500;
+}
+
+.admin-typography .admin-caption {
+  font-size: var(--admin-caption-size);
+  line-height: 1.5;
+}

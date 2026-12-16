@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { requireRole } from '../middleware/role';
+import { inOrg, orgOf } from '../services/tenant';
 import { examSecurityDB, lmsDB, admissionDB, query } from '../dbPostgres';
 import { emitToRoom, emitToUser, getIO } from '../socket';
 
@@ -21,7 +22,7 @@ router.get('/centers', async (req: AuthRequest, res: Response) => {
 
     let centers;
     if (userRole === 'admin') {
-      // Admin sees all centers with active shifts
+      // Admin sees all of the organization's centers with active shifts
       const rows = await query(`
         SELECT
           ec.id, ec.code, ec.name, ec.city, ec.state,
@@ -29,10 +30,12 @@ router.get('/centers', async (req: AuthRequest, res: Response) => {
           es.reporting_time, es.gate_closing_time, es.capacity, es.allocated_count
         FROM exam_centers ec
         JOIN exam_shifts es ON es.exam_center_id = ec.id
+        JOIN courses c ON c.id = ec.exam_id
         WHERE ec.is_active = true AND es.is_active = true
+        AND COALESCE(c.organization_id, 'default-org') = $1
         AND es.shift_date >= CURRENT_DATE
         ORDER BY es.shift_date, es.start_time, ec.code
-      `);
+      `, [orgOf(req)]);
       centers = rows.map(row => ({
         id: row.id,
         code: row.code,
@@ -94,7 +97,7 @@ router.get('/centers', async (req: AuthRequest, res: Response) => {
  * Get students for a center/shift
  * GET /api/invigilator/students/:centerId
  */
-router.get('/students/:centerId', async (req: AuthRequest, res: Response) => {
+router.get('/students/:centerId', inOrg('center', 'params.centerId'), inOrg('shift', 'query.shiftId', { optional: true }), async (req: AuthRequest, res: Response) => {
   try {
     const { centerId } = req.params;
     const { shiftId } = req.query;
@@ -146,7 +149,7 @@ router.get('/students/:centerId', async (req: AuthRequest, res: Response) => {
       FROM online_exam_sessions oes
       JOIN admit_cards ac ON ac.id = oes.admit_card_id
       JOIN admission_forms af ON af.id = oes.form_id
-      JOIN users u ON u.id = af.user_id
+      JOIN users u ON u.email = af.email
       JOIN exam_centers ec ON ec.id = ac.exam_center_id
       JOIN exam_shifts es ON es.id = ac.exam_shift_id
       WHERE ac.exam_center_id = $1
@@ -212,7 +215,7 @@ router.get('/students/:centerId', async (req: AuthRequest, res: Response) => {
  * Manual check-in for a student
  * POST /api/invigilator/checkin/:sessionId
  */
-router.post('/checkin/:sessionId', async (req: AuthRequest, res: Response) => {
+router.post('/checkin/:sessionId', inOrg('onlineSession', 'params.sessionId'), async (req: AuthRequest, res: Response) => {
   try {
     const { sessionId } = req.params;
     const userId = req.user!.userId;
@@ -236,7 +239,7 @@ router.post('/checkin/:sessionId', async (req: AuthRequest, res: Response) => {
       JOIN exam_centers ec ON ec.id = ac.exam_center_id
       JOIN exam_shifts es ON es.id = ac.exam_shift_id
       JOIN admission_forms af ON af.id = oes.form_id
-      JOIN users u ON u.id = af.user_id
+      JOIN users u ON u.email = af.email
       WHERE oes.id = $1
     `, [sessionId]);
 
@@ -316,7 +319,7 @@ router.post('/checkin/:sessionId', async (req: AuthRequest, res: Response) => {
  * Force submit a student's exam
  * POST /api/invigilator/force-submit/:sessionId
  */
-router.post('/force-submit/:sessionId', async (req: AuthRequest, res: Response) => {
+router.post('/force-submit/:sessionId', inOrg('onlineSession', 'params.sessionId'), async (req: AuthRequest, res: Response) => {
   try {
     const { sessionId } = req.params;
     const { reason = 'Force submitted by invigilator' } = req.body;
@@ -329,8 +332,11 @@ router.post('/force-submit/:sessionId', async (req: AuthRequest, res: Response) 
         oes.*,
         ac.exam_center_id as center_id,
         es.id as shift_id,
-        es.exam_id as exam_id
+        es.exam_id as exam_id,
+        u.id as user_id
       FROM online_exam_sessions oes
+      JOIN admission_forms af ON af.id = oes.form_id
+      JOIN users u ON u.email = af.email
       JOIN admit_cards ac ON ac.id = oes.admit_card_id
       JOIN exam_centers ec ON ec.id = ac.exam_center_id
       JOIN exam_shifts es ON es.id = ac.exam_shift_id
@@ -390,7 +396,7 @@ router.post('/force-submit/:sessionId', async (req: AuthRequest, res: Response) 
  * Disconnect a student (kick from exam)
  * POST /api/invigilator/disconnect/:sessionId
  */
-router.post('/disconnect/:sessionId', async (req: AuthRequest, res: Response) => {
+router.post('/disconnect/:sessionId', inOrg('onlineSession', 'params.sessionId'), async (req: AuthRequest, res: Response) => {
   try {
     const { sessionId } = req.params;
     const { reason = 'Disconnected by invigilator' } = req.body;
@@ -403,8 +409,11 @@ router.post('/disconnect/:sessionId', async (req: AuthRequest, res: Response) =>
         oes.*,
         ac.exam_center_id as center_id,
         es.id as shift_id,
-        es.exam_id as exam_id
+        es.exam_id as exam_id,
+        u.id as user_id
       FROM online_exam_sessions oes
+      JOIN admission_forms af ON af.id = oes.form_id
+      JOIN users u ON u.email = af.email
       JOIN admit_cards ac ON ac.id = oes.admit_card_id
       JOIN exam_centers ec ON ec.id = ac.exam_center_id
       JOIN exam_shifts es ON es.id = ac.exam_shift_id
@@ -430,7 +439,7 @@ router.post('/disconnect/:sessionId', async (req: AuthRequest, res: Response) =>
     // Update session status
     await query(`
       UPDATE online_exam_sessions
-      SET status = 'TERMINATED', last_heartbeat_at = NOW(), disconnected_reason = $1, disconnected_by = $2
+      SET status = 'TERMINATED', last_heartbeat_at = NOW(), termination_reason = $1, terminated_by = $2, terminated_at = NOW()
       WHERE id = $3
     `, [reason, userId, sessionId]);
 
@@ -463,7 +472,7 @@ router.post('/disconnect/:sessionId', async (req: AuthRequest, res: Response) =>
  * Get all violation logs for a center/shift
  * GET /api/invigilator/violations/:centerId
  */
-router.get('/violations/:centerId', async (req: AuthRequest, res: Response) => {
+router.get('/violations/:centerId', inOrg('center', 'params.centerId'), inOrg('shift', 'query.shiftId', { optional: true }), async (req: AuthRequest, res: Response) => {
   try {
     const { centerId } = req.params;
     const { shiftId } = req.query;
@@ -514,7 +523,7 @@ router.get('/violations/:centerId', async (req: AuthRequest, res: Response) => {
       FROM online_exam_sessions oes
       JOIN admit_cards ac ON ac.id = oes.admit_card_id
       JOIN admission_forms af ON af.id = oes.form_id
-      JOIN users u ON u.id = af.user_id
+      JOIN users u ON u.email = af.email
       JOIN exam_centers ec ON ec.id = ac.exam_center_id
       JOIN exam_shifts es ON es.id = ac.exam_shift_id
       WHERE ac.exam_center_id = $1
@@ -547,7 +556,7 @@ router.get('/violations/:centerId', async (req: AuthRequest, res: Response) => {
  * Get violation details for a session
  * GET /api/invigilator/violations/session/:sessionId
  */
-router.get('/violations/session/:sessionId', async (req: AuthRequest, res: Response) => {
+router.get('/violations/session/:sessionId', inOrg('onlineSession', 'params.sessionId'), async (req: AuthRequest, res: Response) => {
   try {
     const { sessionId } = req.params;
     const userId = req.user!.userId;
@@ -600,7 +609,7 @@ router.get('/violations/session/:sessionId', async (req: AuthRequest, res: Respo
  * Export attendance CSV
  * GET /api/invigilator/export/:centerId
  */
-router.get('/export/:centerId', async (req: AuthRequest, res: Response) => {
+router.get('/export/:centerId', inOrg('center', 'params.centerId'), inOrg('shift', 'query.shiftId', { optional: true }), async (req: AuthRequest, res: Response) => {
   try {
     const { centerId } = req.params;
     const { shiftId } = req.query;
@@ -642,7 +651,7 @@ router.get('/export/:centerId', async (req: AuthRequest, res: Response) => {
       FROM online_exam_sessions oes
       JOIN admit_cards ac ON ac.id = oes.admit_card_id
       JOIN admission_forms af ON af.id = oes.form_id
-      JOIN users u ON u.id = af.user_id
+      JOIN users u ON u.email = af.email
       JOIN exam_centers ec ON ec.id = ac.exam_center_id
       JOIN exam_shifts es ON es.id = ac.exam_shift_id
       WHERE ac.exam_center_id = $1
@@ -694,7 +703,7 @@ router.get('/export/:centerId', async (req: AuthRequest, res: Response) => {
  * Broadcast message to all students in a center/shift
  * POST /api/invigilator/broadcast
  */
-router.post('/broadcast', async (req: AuthRequest, res: Response) => {
+router.post('/broadcast', inOrg('center', 'body.centerId'), inOrg('shift', 'body.shiftId', { optional: true }), async (req: AuthRequest, res: Response) => {
   try {
     const { centerId, shiftId, message, type = 'info' } = req.body;
     const userId = req.user!.userId;
@@ -741,7 +750,7 @@ router.post('/broadcast', async (req: AuthRequest, res: Response) => {
  * Control exam (start/pause/resume/end) for a center/shift
  * POST /api/invigilator/control
  */
-router.post('/control', async (req: AuthRequest, res: Response) => {
+router.post('/control', inOrg('center', 'body.centerId'), inOrg('shift', 'body.shiftId', { optional: true }), async (req: AuthRequest, res: Response) => {
   try {
     const { centerId, shiftId, action } = req.body; // start, pause, resume, end
     const userId = req.user!.userId;
@@ -774,9 +783,9 @@ router.post('/control', async (req: AuthRequest, res: Response) => {
     // Update shift status if needed
     if (shiftId) {
       if (action === 'start') {
-        await query(`UPDATE exam_shifts SET status = 'in_progress' WHERE id = $1`, [shiftId]);
+        await query(`UPDATE exam_shifts SET status = 'in_progress' WHERE id = $1 AND exam_center_id = $2`, [shiftId, centerId]);
       } else if (action === 'end') {
-        await query(`UPDATE exam_shifts SET status = 'completed' WHERE id = $1`, [shiftId]);
+        await query(`UPDATE exam_shifts SET status = 'completed' WHERE id = $1 AND exam_center_id = $2`, [shiftId, centerId]);
       }
     }
 

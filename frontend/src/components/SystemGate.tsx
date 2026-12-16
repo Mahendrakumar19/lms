@@ -16,13 +16,17 @@ export default function SystemGate({ children }: { children: React.ReactNode }) 
   const [checked, setChecked] = useState(false);
 
   useEffect(() => {
-    loadFlags().finally(() => setChecked(true));
-  }, [loadFlags]);
+    if (pathname.startsWith('/admin')) return;
+    const refresh = () => { void loadFlags().finally(() => setChecked(true)); };
+    refresh();
+    const timer = setInterval(refresh, 15000);
+    return () => clearInterval(timer);
+  }, [loadFlags, pathname]);
 
   // Auth routes are never blocked by maintenance mode
-  const isAuthRoute = pathname?.startsWith('/auth');
+  const exempt = ['/auth', '/admin', '/student/exam/attempt', '/student/exam/live', '/invigilator'].some(path => pathname === path || pathname.startsWith(`${path}/`));
 
-  if (loaded && checked && !isAuthRoute && flags['maintenance.mode'] === true) {
+  if (loaded && checked && !exempt && [true, 'true'].includes(flags['maintenance.mode'])) {
     return (
       <div className="min-h-screen bg-white flex items-center justify-center p-6">
         <div className="max-w-md w-full text-center p-8 rounded-2xl border border-black/20 bg-white shadow-sm">

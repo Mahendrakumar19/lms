@@ -1,14 +1,10 @@
-import Redis from 'ioredis';
+import Redis, { RedisOptions } from 'ioredis';
 import dotenv from 'dotenv';
 
 dotenv.config();
 
 // Use ioredis with lazy connection
-export const redis = new Redis({
-  host: process.env.REDIS_HOST || 'localhost',
-  port: parseInt(process.env.REDIS_PORT || '6379'),
-  password: process.env.REDIS_PASSWORD || undefined,
-  db: parseInt(process.env.REDIS_DB || '0'),
+const connectionOptions: RedisOptions = {
   maxRetriesPerRequest: null,
   enableOfflineQueue: false,
   retryStrategy: (times) => {
@@ -25,7 +21,17 @@ export const redis = new Redis({
   family: 4,
   keepAlive: 30000,
   noDelay: true,
-});
+};
+
+export const redis = process.env.REDIS_URL
+  ? new Redis(process.env.REDIS_URL, connectionOptions)
+  : new Redis({
+    ...connectionOptions,
+    host: process.env.REDIS_HOST || 'localhost',
+    port: parseInt(process.env.REDIS_PORT || '6379'),
+    password: process.env.REDIS_PASSWORD || undefined,
+    db: parseInt(process.env.REDIS_DB || '0'),
+  });
 
 // Connection event handlers
 redis.on('connect', () => {
@@ -139,14 +145,16 @@ export async function checkRateLimit(
   const fullKey = `${prefix}${key}`;
   const windowSec = Math.ceil(windowMs / 1000);
 
-  const current = await redis.incr(fullKey);
-
-  if (current === 1) {
-    await redis.expire(fullKey, windowSec);
-  }
-
-  const ttl = await redis.ttl(fullKey);
-  const resetTime = Date.now() + (ttl > 0 ? ttl * 1000 : windowMs);
+  const [current, ttl] = await redis.eval(`
+    local count = redis.call('INCR', KEYS[1])
+    local ttl = redis.call('PTTL', KEYS[1])
+    if ttl < 0 then
+      redis.call('PEXPIRE', KEYS[1], ARGV[1])
+      ttl = tonumber(ARGV[1])
+    end
+    return {count, ttl}
+  `, 1, fullKey, windowSec * 1000) as [number, number];
+  const resetTime = Date.now() + ttl;
 
   return {
     allowed: current <= limit,

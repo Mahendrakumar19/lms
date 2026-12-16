@@ -1,16 +1,41 @@
 -- B.Tech Entrance Exam Admission System for 25K Students
--- Run after 001_initial_schema.sql
+-- Runs on every server start, so every statement must be safe to repeat.
+-- Ids are text, matching schema.prisma.
 
--- Enable required extensions
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+CREATE OR REPLACE FUNCTION update_updated_at_column()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = NOW();
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Earlier releases created a placeholder online_exam_sessions without the admission columns.
+-- Move it aside if it holds rows, otherwise remove it, so the real table can be created.
+DO $$
+DECLARE
+    has_rows BOOLEAN;
+BEGIN
+    IF to_regclass('online_exam_sessions') IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = to_regclass('online_exam_sessions') AND attname = 'session_token' AND NOT attisdropped
+    ) THEN
+        SELECT EXISTS (SELECT 1 FROM online_exam_sessions) INTO has_rows;
+        IF has_rows THEN
+            ALTER TABLE online_exam_sessions RENAME TO online_exam_sessions_legacy;
+            ALTER INDEX IF EXISTS online_exam_sessions_pkey RENAME TO online_exam_sessions_legacy_pkey;
+        ELSE
+            DROP TABLE online_exam_sessions;
+        END IF;
+    END IF;
+END $$;
 
 -- ============================================
 -- EXAM CENTERS (Physical centers for offline, or virtual for online)
 -- ============================================
-CREATE TABLE exam_centers (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    exam_id UUID NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS exam_centers (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    exam_id VARCHAR(100) NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
     code VARCHAR(20) NOT NULL,  -- e.g., 'DEL001', 'MUM002'
     name VARCHAR(255) NOT NULL,
     type VARCHAR(20) NOT NULL DEFAULT 'offline' CHECK (type IN ('offline', 'online', 'hybrid')),
@@ -49,17 +74,17 @@ CREATE TABLE exam_centers (
     UNIQUE(exam_id, code)
 );
 
-CREATE INDEX idx_exam_centers_exam ON exam_centers(exam_id);
-CREATE INDEX idx_exam_centers_city ON exam_centers(city, state);
-CREATE INDEX idx_exam_centers_active ON exam_centers(is_active);
+CREATE INDEX IF NOT EXISTS idx_exam_centers_exam ON exam_centers(exam_id);
+CREATE INDEX IF NOT EXISTS idx_exam_centers_city ON exam_centers(city, state);
+CREATE INDEX IF NOT EXISTS idx_exam_centers_active ON exam_centers(is_active);
 
 -- ============================================
 -- ADMISSION FORMS / APPLICATIONS
 -- ============================================
-CREATE TABLE admission_forms (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+CREATE TABLE IF NOT EXISTS admission_forms (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
     form_number VARCHAR(30) UNIQUE NOT NULL,  -- e.g., BTECH2025000001
-    exam_id UUID NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+    exam_id VARCHAR(100) NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
 
     -- Personal Details
     full_name VARCHAR(255) NOT NULL,
@@ -98,9 +123,9 @@ CREATE TABLE admission_forms (
     mathematics_marks DECIMAL(6,2),
 
     -- Preferences
-    exam_center_preference_1 UUID REFERENCES exam_centers(id),
-    exam_center_preference_2 UUID REFERENCES exam_centers(id),
-    exam_center_preference_3 UUID REFERENCES exam_centers(id),
+    exam_center_preference_1 VARCHAR(100) REFERENCES exam_centers(id),
+    exam_center_preference_2 VARCHAR(100) REFERENCES exam_centers(id),
+    exam_center_preference_3 VARCHAR(100) REFERENCES exam_centers(id),
     shift_preference VARCHAR(20) CHECK (shift_preference IN ('morning', 'afternoon', 'any')),
 
     -- Documents
@@ -118,11 +143,11 @@ CREATE TABLE admission_forms (
         'PAYMENT_PENDING', 'CONFIRMED', 'REJECTED', 'CANCELLED'
     )),
     application_fee DECIMAL(10,2) NOT NULL DEFAULT 0,
-    payment_id UUID REFERENCES payments(id),
+    payment_id VARCHAR(100) REFERENCES payments(id),
     payment_status VARCHAR(20) DEFAULT 'PENDING' CHECK (payment_status IN ('PENDING', 'PAID', 'FAILED', 'REFUNDED')),
 
     -- Admin Review
-    reviewed_by UUID REFERENCES users(id),
+    reviewed_by VARCHAR(100) REFERENCES users(id),
     reviewed_at TIMESTAMPTZ,
     rejection_reason TEXT,
 
@@ -133,21 +158,21 @@ CREATE TABLE admission_forms (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_admission_forms_exam ON admission_forms(exam_id);
-CREATE INDEX idx_admission_forms_status ON admission_forms(status);
-CREATE INDEX idx_admission_forms_email ON admission_forms(email);
-CREATE INDEX idx_admission_forms_mobile ON admission_forms(mobile);
-CREATE INDEX idx_admission_forms_form_number ON admission_forms(form_number);
-CREATE INDEX idx_admission_forms_category ON admission_forms(category);
-CREATE INDEX idx_admission_forms_created ON admission_forms(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_admission_forms_exam ON admission_forms(exam_id);
+CREATE INDEX IF NOT EXISTS idx_admission_forms_status ON admission_forms(status);
+CREATE INDEX IF NOT EXISTS idx_admission_forms_email ON admission_forms(email);
+CREATE INDEX IF NOT EXISTS idx_admission_forms_mobile ON admission_forms(mobile);
+CREATE INDEX IF NOT EXISTS idx_admission_forms_form_number ON admission_forms(form_number);
+CREATE INDEX IF NOT EXISTS idx_admission_forms_category ON admission_forms(category);
+CREATE INDEX IF NOT EXISTS idx_admission_forms_created ON admission_forms(created_at DESC);
 
 -- ============================================
 -- EXAM SHIFTS / SLOTS
 -- ============================================
-CREATE TABLE exam_shifts (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    exam_id UUID NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
-    exam_center_id UUID NOT NULL REFERENCES exam_centers(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS exam_shifts (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    exam_id VARCHAR(100) NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+    exam_center_id VARCHAR(100) NOT NULL REFERENCES exam_centers(id) ON DELETE CASCADE,
     shift_date DATE NOT NULL,
     shift_name VARCHAR(50) NOT NULL,  -- 'Shift 1', 'Morning', etc.
     start_time TIME NOT NULL,
@@ -162,21 +187,21 @@ CREATE TABLE exam_shifts (
     UNIQUE(exam_center_id, shift_date, shift_name)
 );
 
-CREATE INDEX idx_exam_shifts_exam ON exam_shifts(exam_id);
-CREATE INDEX idx_exam_shifts_center_date ON exam_shifts(exam_center_id, shift_date);
-CREATE INDEX idx_exam_shifts_date ON exam_shifts(shift_date);
+CREATE INDEX IF NOT EXISTS idx_exam_shifts_exam ON exam_shifts(exam_id);
+CREATE INDEX IF NOT EXISTS idx_exam_shifts_center_date ON exam_shifts(exam_center_id, shift_date);
+CREATE INDEX IF NOT EXISTS idx_exam_shifts_date ON exam_shifts(shift_date);
 
 -- ============================================
 -- ADMIT CARDS / HALL TICKETS
 -- ============================================
-CREATE TABLE admit_cards (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    form_id UUID NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS admit_cards (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    form_id VARCHAR(100) NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
     admit_card_number VARCHAR(30) UNIQUE NOT NULL,  -- e.g., ADM2025000001
 
     -- Allotted details
-    exam_center_id UUID NOT NULL REFERENCES exam_centers(id),
-    exam_shift_id UUID NOT NULL REFERENCES exam_shifts(id),
+    exam_center_id VARCHAR(100) NOT NULL REFERENCES exam_centers(id),
+    exam_shift_id VARCHAR(100) NOT NULL REFERENCES exam_shifts(id),
     roll_number VARCHAR(20) NOT NULL,  -- Center-specific roll number
     seat_number VARCHAR(20),  -- Optional seat assignment
     lab_number VARCHAR(20),   -- For online centers
@@ -217,7 +242,7 @@ CREATE TABLE admit_cards (
     download_count INTEGER NOT NULL DEFAULT 0,
     is_verified BOOLEAN NOT NULL DEFAULT false,
     verified_at TIMESTAMPTZ,
-    verified_by UUID REFERENCES users(id),
+    verified_by VARCHAR(100) REFERENCES users(id),
 
     -- Timestamps
     generated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -226,25 +251,25 @@ CREATE TABLE admit_cards (
     UNIQUE(form_id)
 );
 
-CREATE INDEX idx_admit_cards_form ON admit_cards(form_id);
-CREATE INDEX idx_admit_cards_center_shift ON admit_cards(exam_center_id, exam_shift_id);
-CREATE INDEX idx_admit_cards_roll ON admit_cards(roll_number);
-CREATE INDEX idx_admit_cards_number ON admit_cards(admit_card_number);
-CREATE INDEX idx_admit_cards_downloaded ON admit_cards(is_downloaded);
+CREATE INDEX IF NOT EXISTS idx_admit_cards_form ON admit_cards(form_id);
+CREATE INDEX IF NOT EXISTS idx_admit_cards_center_shift ON admit_cards(exam_center_id, exam_shift_id);
+CREATE INDEX IF NOT EXISTS idx_admit_cards_roll ON admit_cards(roll_number);
+CREATE INDEX IF NOT EXISTS idx_admit_cards_number ON admit_cards(admit_card_number);
+CREATE INDEX IF NOT EXISTS idx_admit_cards_downloaded ON admit_cards(is_downloaded);
 
 -- ============================================
 -- ATTENDANCE / CHECK-IN (Exam Day)
 -- ============================================
-CREATE TABLE exam_attendance (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    admit_card_id UUID NOT NULL REFERENCES admit_cards(id) ON DELETE CASCADE,
-    form_id UUID NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
-    exam_shift_id UUID NOT NULL REFERENCES exam_shifts(id),
+CREATE TABLE IF NOT EXISTS exam_attendance (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    admit_card_id VARCHAR(100) NOT NULL REFERENCES admit_cards(id) ON DELETE CASCADE,
+    form_id VARCHAR(100) NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
+    exam_shift_id VARCHAR(100) NOT NULL REFERENCES exam_shifts(id),
 
     -- Check-in details
     check_in_time TIMESTAMPTZ,
     check_in_method VARCHAR(20) CHECK (check_in_method IN ('biometric', 'qr_scan', 'manual', 'face_recognition')),
-    verified_by UUID REFERENCES users(id),  -- Invigilator
+    verified_by VARCHAR(100) REFERENCES users(id),  -- Invigilator
 
     -- Biometric data
     biometric_verified BOOLEAN DEFAULT false,
@@ -274,19 +299,19 @@ CREATE TABLE exam_attendance (
     UNIQUE(admit_card_id)
 );
 
-CREATE INDEX idx_attendance_shift ON exam_attendance(exam_shift_id);
-CREATE INDEX idx_attendance_status ON exam_attendance(status);
-CREATE INDEX idx_attendance_form ON exam_attendance(form_id);
-CREATE INDEX idx_attendance_checkin ON exam_attendance(check_in_time);
+CREATE INDEX IF NOT EXISTS idx_attendance_shift ON exam_attendance(exam_shift_id);
+CREATE INDEX IF NOT EXISTS idx_attendance_status ON exam_attendance(status);
+CREATE INDEX IF NOT EXISTS idx_attendance_form ON exam_attendance(form_id);
+CREATE INDEX IF NOT EXISTS idx_attendance_checkin ON exam_attendance(check_in_time);
 
 -- ============================================
 -- ONLINE EXAM SESSIONS (For proctored online exams)
 -- ============================================
-CREATE TABLE online_exam_sessions (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    admit_card_id UUID NOT NULL REFERENCES admit_cards(id) ON DELETE CASCADE,
-    form_id UUID NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
-    exam_shift_id UUID NOT NULL REFERENCES exam_shifts(id),
+CREATE TABLE IF NOT EXISTS online_exam_sessions (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    admit_card_id VARCHAR(100) NOT NULL REFERENCES admit_cards(id) ON DELETE CASCADE,
+    form_id VARCHAR(100) NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
+    exam_shift_id VARCHAR(100) NOT NULL REFERENCES exam_shifts(id),
 
     -- Session details
     session_token VARCHAR(100) UNIQUE NOT NULL,  -- For secure exam access
@@ -337,7 +362,7 @@ CREATE TABLE online_exam_sessions (
     critical_violation_count INTEGER NOT NULL DEFAULT 0,
     auto_submitted BOOLEAN DEFAULT false,
     auto_submit_reason TEXT,
-    terminated_by UUID REFERENCES users(id),  -- Proctor/Admin
+    terminated_by VARCHAR(100) REFERENCES users(id),  -- Proctor/Admin
     terminated_at TIMESTAMPTZ,
     termination_reason TEXT,
 
@@ -363,19 +388,19 @@ CREATE TABLE online_exam_sessions (
     UNIQUE(admit_card_id)
 );
 
-CREATE INDEX idx_online_sessions_shift ON online_exam_sessions(exam_shift_id);
-CREATE INDEX idx_online_sessions_status ON online_exam_sessions(status);
-CREATE INDEX idx_online_sessions_form ON online_exam_sessions(form_id);
-CREATE INDEX idx_online_sessions_token ON online_exam_sessions(session_token);
-CREATE INDEX idx_online_sessions_heartbeat ON online_exam_sessions(last_heartbeat_at);
+CREATE INDEX IF NOT EXISTS idx_online_sessions_shift ON online_exam_sessions(exam_shift_id);
+CREATE INDEX IF NOT EXISTS idx_online_sessions_status ON online_exam_sessions(status);
+CREATE INDEX IF NOT EXISTS idx_online_sessions_form ON online_exam_sessions(form_id);
+CREATE INDEX IF NOT EXISTS idx_online_sessions_token ON online_exam_sessions(session_token);
+CREATE INDEX IF NOT EXISTS idx_online_sessions_heartbeat ON online_exam_sessions(last_heartbeat_at);
 
 -- ============================================
 -- ONLINE EXAM ANSWERS (Partitioned for high volume)
 -- ============================================
-CREATE TABLE online_exam_answers (
-    id UUID NOT NULL DEFAULT gen_random_uuid(),
-    session_id UUID NOT NULL REFERENCES online_exam_sessions(id) ON DELETE CASCADE,
-    question_id UUID NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS online_exam_answers (
+    id VARCHAR(100) NOT NULL DEFAULT gen_random_uuid()::text,
+    session_id VARCHAR(100) NOT NULL REFERENCES online_exam_sessions(id) ON DELETE CASCADE,
+    question_id VARCHAR(100) NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
     selected_option JSONB,  -- For MCQ/MSQ: ["A", "C"], for Numeric: "42", for True/False: true
     is_marked_for_review BOOLEAN NOT NULL DEFAULT false,
     time_spent_seconds INTEGER NOT NULL DEFAULT 0,
@@ -386,11 +411,10 @@ CREATE TABLE online_exam_answers (
     synced_at TIMESTAMPTZ,
     is_synced BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (id, created_at),
+    UNIQUE (session_id, question_id, created_at)
 ) PARTITION BY RANGE (created_at);
-
-ALTER TABLE online_exam_answers ADD PRIMARY KEY (id, created_at);
-ALTER TABLE online_exam_answers ADD UNIQUE (session_id, question_id, created_at);
 
 -- Monthly partitions for online_exam_answers
 DO $$
@@ -409,7 +433,7 @@ BEGIN
         EXECUTE format('
             CREATE TABLE IF NOT EXISTS %I PARTITION OF online_exam_answers
             FOR VALUES FROM (%L) TO (%L)',
-            partition_name, partition_start, partition_end
+            partition_name, partition_start || ' 00:00:00+00', partition_end || ' 00:00:00+00'
         );
 
         EXECUTE format('CREATE INDEX IF NOT EXISTS %I_session_idx ON %I (session_id)', partition_name, partition_name);
@@ -423,11 +447,11 @@ END $$;
 -- ============================================
 -- EXAM RESULTS & RANKS
 -- ============================================
-CREATE TABLE exam_results (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    form_id UUID NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
-    session_id UUID REFERENCES online_exam_sessions(id) ON DELETE SET NULL,
-    attendance_id UUID REFERENCES exam_attendance(id) ON DELETE SET NULL,
+CREATE TABLE IF NOT EXISTS exam_results (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    form_id VARCHAR(100) NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
+    session_id VARCHAR(100) REFERENCES online_exam_sessions(id) ON DELETE SET NULL,
+    attendance_id VARCHAR(100) REFERENCES exam_attendance(id) ON DELETE SET NULL,
 
     -- Scores
     total_questions INTEGER NOT NULL DEFAULT 0,
@@ -470,7 +494,7 @@ CREATE TABLE exam_results (
     -- Metadata
     answer_key_version VARCHAR(20),
     evaluated_at TIMESTAMPTZ,
-    evaluated_by UUID REFERENCES users(id),
+    evaluated_by VARCHAR(100) REFERENCES users(id),
     result_status VARCHAR(20) NOT NULL DEFAULT 'PROVISIONAL' CHECK (result_status IN ('PROVISIONAL', 'FINAL', 'WITHHELD', 'CANCELLED')),
     published_at TIMESTAMPTZ,
 
@@ -486,20 +510,20 @@ CREATE TABLE exam_results (
     UNIQUE(form_id)
 );
 
-CREATE INDEX idx_exam_results_form ON exam_results(form_id);
-CREATE INDEX idx_exam_results_rank ON exam_results(all_india_rank);
-CREATE INDEX idx_exam_results_category_rank ON exam_results(category_rank);
-CREATE INDEX idx_exam_results_state_rank ON exam_results(state_rank);
-CREATE INDEX idx_exam_results_qualified ON exam_results(is_qualified);
-CREATE INDEX idx_exam_results_session ON exam_results(session_id);
-CREATE INDEX idx_exam_results_status ON exam_results(result_status);
+CREATE INDEX IF NOT EXISTS idx_exam_results_form ON exam_results(form_id);
+CREATE INDEX IF NOT EXISTS idx_exam_results_rank ON exam_results(all_india_rank);
+CREATE INDEX IF NOT EXISTS idx_exam_results_category_rank ON exam_results(category_rank);
+CREATE INDEX IF NOT EXISTS idx_exam_results_state_rank ON exam_results(state_rank);
+CREATE INDEX IF NOT EXISTS idx_exam_results_qualified ON exam_results(is_qualified);
+CREATE INDEX IF NOT EXISTS idx_exam_results_session ON exam_results(session_id);
+CREATE INDEX IF NOT EXISTS idx_exam_results_status ON exam_results(result_status);
 
 -- ============================================
 -- COUNSELING / SEAT ALLOCATION
 -- ============================================
-CREATE TABLE counseling_rounds (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    exam_id UUID NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS counseling_rounds (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    exam_id VARCHAR(100) NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
     round_number INTEGER NOT NULL,
     round_name VARCHAR(50) NOT NULL,  -- 'Round 1', 'Spot Round', etc.
     round_type VARCHAR(20) CHECK (round_type IN ('regular', 'spot', 'special', 'mop_up')),
@@ -523,14 +547,14 @@ CREATE TABLE counseling_rounds (
     UNIQUE(exam_id, round_number)
 );
 
-CREATE INDEX idx_counseling_rounds_exam ON counseling_rounds(exam_id);
-CREATE INDEX idx_counseling_rounds_active ON counseling_rounds(is_active);
+CREATE INDEX IF NOT EXISTS idx_counseling_rounds_exam ON counseling_rounds(exam_id);
+CREATE INDEX IF NOT EXISTS idx_counseling_rounds_active ON counseling_rounds(is_active);
 
 -- ============================================
 -- INSTITUTES / COLLEGES
 -- ============================================
-CREATE TABLE institutes (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+CREATE TABLE IF NOT EXISTS institutes (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
     code VARCHAR(20) UNIQUE NOT NULL,  -- e.g., 'IITD', 'NITK', 'DTU'
     name VARCHAR(255) NOT NULL,
     short_name VARCHAR(50),
@@ -549,16 +573,16 @@ CREATE TABLE institutes (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_institutes_type ON institutes(type);
-CREATE INDEX idx_institutes_state ON institutes(state);
-CREATE INDEX idx_institutes_active ON institutes(is_active);
+CREATE INDEX IF NOT EXISTS idx_institutes_type ON institutes(type);
+CREATE INDEX IF NOT EXISTS idx_institutes_state ON institutes(state);
+CREATE INDEX IF NOT EXISTS idx_institutes_active ON institutes(is_active);
 
 -- ============================================
 -- PROGRAMS / BRANCHES
 -- ============================================
-CREATE TABLE programs (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    institute_id UUID NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS programs (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    institute_id VARCHAR(100) NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
     code VARCHAR(30) NOT NULL,  -- e.g., 'CSE', 'ECE', 'ME', 'CE'
     name VARCHAR(255) NOT NULL,
     full_name VARCHAR(500),  -- 'B.Tech in Computer Science and Engineering'
@@ -572,17 +596,17 @@ CREATE TABLE programs (
     UNIQUE(institute_id, code)
 );
 
-CREATE INDEX idx_programs_institute ON programs(institute_id);
-CREATE INDEX idx_programs_code ON programs(code);
-CREATE INDEX idx_programs_active ON programs(is_active);
+CREATE INDEX IF NOT EXISTS idx_programs_institute ON programs(institute_id);
+CREATE INDEX IF NOT EXISTS idx_programs_code ON programs(code);
+CREATE INDEX IF NOT EXISTS idx_programs_active ON programs(is_active);
 
 -- ============================================
 -- SEAT MATRIX (Category-wise seats per program)
 -- ============================================
-CREATE TABLE seat_matrix (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    counseling_round_id UUID NOT NULL REFERENCES counseling_rounds(id) ON DELETE CASCADE,
-    program_id UUID NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS seat_matrix (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    counseling_round_id VARCHAR(100) NOT NULL REFERENCES counseling_rounds(id) ON DELETE CASCADE,
+    program_id VARCHAR(100) NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
 
     -- Seat distribution by category
     general_seats INTEGER NOT NULL DEFAULT 0,
@@ -609,22 +633,22 @@ CREATE TABLE seat_matrix (
     UNIQUE(counseling_round_id, program_id)
 );
 
-CREATE INDEX idx_seat_matrix_round ON seat_matrix(counseling_round_id);
-CREATE INDEX idx_seat_matrix_program ON seat_matrix(program_id);
-CREATE INDEX idx_seat_matrix_vacant ON seat_matrix(seats_vacant) WHERE seats_vacant > 0;
+CREATE INDEX IF NOT EXISTS idx_seat_matrix_round ON seat_matrix(counseling_round_id);
+CREATE INDEX IF NOT EXISTS idx_seat_matrix_program ON seat_matrix(program_id);
+CREATE INDEX IF NOT EXISTS idx_seat_matrix_vacant ON seat_matrix(seats_vacant) WHERE seats_vacant > 0;
 
 -- ============================================
 -- STUDENT CHOICES (College + Branch preferences)
 -- ============================================
-CREATE TABLE student_choices (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    form_id UUID NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
-    counseling_round_id UUID NOT NULL REFERENCES counseling_rounds(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS student_choices (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    form_id VARCHAR(100) NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
+    counseling_round_id VARCHAR(100) NOT NULL REFERENCES counseling_rounds(id) ON DELETE CASCADE,
 
     -- Choice details
     choice_number INTEGER NOT NULL,  -- 1, 2, 3...
-    program_id UUID NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
-    institute_id UUID NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
+    program_id VARCHAR(100) NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    institute_id VARCHAR(100) NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
 
     -- Category for which seat is claimed
     seat_category VARCHAR(20) NOT NULL CHECK (seat_category IN ('general', 'ews', 'obc_ncl', 'sc', 'st', 'pwd', 'tfw', 'km', 'os')),
@@ -632,29 +656,29 @@ CREATE TABLE student_choices (
     -- Status
     is_locked BOOLEAN NOT NULL DEFAULT false,
     locked_at TIMESTAMPTZ,
-    locked_by UUID REFERENCES users(id),  -- Student or admin
+    locked_by VARCHAR(100) REFERENCES users(id),  -- Student or admin
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE(form_id, counseling_round_id, choice_number)
 );
 
-CREATE INDEX idx_student_choices_form ON student_choices(form_id);
-CREATE INDEX idx_student_choices_round ON student_choices(counseling_round_id);
-CREATE INDEX idx_student_choices_program ON student_choices(program_id);
-CREATE INDEX idx_student_choices_locked ON student_choices(is_locked);
+CREATE INDEX IF NOT EXISTS idx_student_choices_form ON student_choices(form_id);
+CREATE INDEX IF NOT EXISTS idx_student_choices_round ON student_choices(counseling_round_id);
+CREATE INDEX IF NOT EXISTS idx_student_choices_program ON student_choices(program_id);
+CREATE INDEX IF NOT EXISTS idx_student_choices_locked ON student_choices(is_locked);
 
 -- ============================================
 -- SEAT ALLOTMENT RESULTS
 -- ============================================
-CREATE TABLE seat_allotments (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    form_id UUID NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
-    counseling_round_id UUID NOT NULL REFERENCES counseling_rounds(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS seat_allotments (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    form_id VARCHAR(100) NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
+    counseling_round_id VARCHAR(100) NOT NULL REFERENCES counseling_rounds(id) ON DELETE CASCADE,
 
     -- Allotted seat
-    program_id UUID NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
-    institute_id UUID NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
+    program_id VARCHAR(100) NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    institute_id VARCHAR(100) NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
     allotted_category VARCHAR(20) NOT NULL,
     choice_number INTEGER NOT NULL,  -- Which choice was allotted
 
@@ -670,14 +694,14 @@ CREATE TABLE seat_allotments (
 
     -- Reporting
     reported_at TIMESTAMPTZ,
-    reported_by UUID REFERENCES users(id),
-    reporting_center_id UUID REFERENCES exam_centers(id),
+    reported_by VARCHAR(100) REFERENCES users(id),
+    reporting_center_id VARCHAR(100) REFERENCES exam_centers(id),
     document_verification_status VARCHAR(20) DEFAULT 'PENDING' CHECK (document_verification_status IN ('PENDING', 'VERIFIED', 'REJECTED')),
 
     -- Fee payment
     seat_acceptance_fee DECIMAL(10,2),
     fee_paid BOOLEAN DEFAULT false,
-    fee_payment_id UUID REFERENCES payments(id),
+    fee_payment_id VARCHAR(100) REFERENCES payments(id),
     fee_paid_at TIMESTAMPTZ,
 
     -- Timestamps
@@ -689,19 +713,19 @@ CREATE TABLE seat_allotments (
     UNIQUE(form_id, counseling_round_id)
 );
 
-CREATE INDEX idx_seat_allotments_form ON seat_allotments(form_id);
-CREATE INDEX idx_seat_allotments_round ON seat_allotments(counseling_round_id);
-CREATE INDEX idx_seat_allotments_program ON seat_allotments(program_id);
-CREATE INDEX idx_seat_allotments_status ON seat_allotments(status);
-CREATE INDEX idx_seat_allotments_institute ON seat_allotments(institute_id);
+CREATE INDEX IF NOT EXISTS idx_seat_allotments_form ON seat_allotments(form_id);
+CREATE INDEX IF NOT EXISTS idx_seat_allotments_round ON seat_allotments(counseling_round_id);
+CREATE INDEX IF NOT EXISTS idx_seat_allotments_program ON seat_allotments(program_id);
+CREATE INDEX IF NOT EXISTS idx_seat_allotments_status ON seat_allotments(status);
+CREATE INDEX IF NOT EXISTS idx_seat_allotments_institute ON seat_allotments(institute_id);
 
 -- ============================================
 -- DOCUMENT VERIFICATION
 -- ============================================
-CREATE TABLE document_verification (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    form_id UUID NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
-    counseling_round_id UUID REFERENCES counseling_rounds(id) ON DELETE SET NULL,
+CREATE TABLE IF NOT EXISTS document_verification (
+    id VARCHAR(100) PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    form_id VARCHAR(100) NOT NULL REFERENCES admission_forms(id) ON DELETE CASCADE,
+    counseling_round_id VARCHAR(100) REFERENCES counseling_rounds(id) ON DELETE SET NULL,
 
     -- Document checks
     photo_verified BOOLEAN DEFAULT false,
@@ -722,9 +746,9 @@ CREATE TABLE document_verification (
     discrepancy_details TEXT,
 
     -- Verified by
-    verified_by UUID REFERENCES users(id),
+    verified_by VARCHAR(100) REFERENCES users(id),
     verified_at TIMESTAMPTZ,
-    verification_center_id UUID REFERENCES exam_centers(id),
+    verification_center_id VARCHAR(100) REFERENCES exam_centers(id),
 
     -- Remarks
     verifier_remarks TEXT,
@@ -735,9 +759,9 @@ CREATE TABLE document_verification (
     UNIQUE(form_id, counseling_round_id)
 );
 
-CREATE INDEX idx_doc_verification_form ON document_verification(form_id);
-CREATE INDEX idx_doc_verification_round ON document_verification(counseling_round_id);
-CREATE INDEX idx_doc_verification_status ON document_verification(overall_status);
+CREATE INDEX IF NOT EXISTS idx_doc_verification_form ON document_verification(form_id);
+CREATE INDEX IF NOT EXISTS idx_doc_verification_round ON document_verification(counseling_round_id);
+CREATE INDEX IF NOT EXISTS idx_doc_verification_status ON document_verification(overall_status);
 
 -- ============================================
 -- FUNCTIONS & TRIGGERS
@@ -768,54 +792,28 @@ END;
 $$ LANGUAGE plpgsql;
 
 -- Auto-update updated_at
-CREATE TRIGGER update_admission_forms_updated_at BEFORE UPDATE ON admission_forms
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_exam_centers_updated_at BEFORE UPDATE ON exam_centers
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_exam_shifts_updated_at BEFORE UPDATE ON exam_shifts
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_admit_cards_updated_at BEFORE UPDATE ON admit_cards
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_exam_attendance_updated_at BEFORE UPDATE ON exam_attendance
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_online_exam_sessions_updated_at BEFORE UPDATE ON online_exam_sessions
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_exam_results_updated_at BEFORE UPDATE ON exam_results
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_counseling_rounds_updated_at BEFORE UPDATE ON counseling_rounds
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_institutes_updated_at BEFORE UPDATE ON institutes
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_programs_updated_at BEFORE UPDATE ON programs
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_seat_matrix_updated_at BEFORE UPDATE ON seat_matrix
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_student_choices_updated_at BEFORE UPDATE ON student_choices
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_seat_allotments_updated_at BEFORE UPDATE ON seat_allotments
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_document_verification_updated_at BEFORE UPDATE ON document_verification
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+DO $$
+DECLARE
+    tbl TEXT;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY[
+        'admission_forms', 'exam_centers', 'exam_shifts', 'admit_cards',
+        'exam_attendance', 'online_exam_sessions', 'exam_results', 'counseling_rounds',
+        'institutes', 'programs', 'seat_matrix', 'student_choices',
+        'seat_allotments', 'document_verification'
+    ] LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass(tbl) AND tgname = 'update_' || tbl || '_updated_at') THEN
+            EXECUTE format('CREATE TRIGGER %I BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION update_updated_at_column()', 'update_' || tbl || '_updated_at', tbl);
+        END IF;
+    END LOOP;
+END $$;
 
 -- ============================================
 -- MATERIALIZED VIEWS FOR ANALYTICS
 -- ============================================
 
 -- Admission statistics per exam
-CREATE MATERIALIZED VIEW admission_stats AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS admission_stats AS
 SELECT
     af.exam_id,
     c.title AS exam_name,
@@ -839,10 +837,10 @@ FROM admission_forms af
 JOIN courses c ON c.id = af.exam_id
 GROUP BY af.exam_id, c.title;
 
-CREATE UNIQUE INDEX idx_admission_stats_exam ON admission_stats(exam_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admission_stats_exam ON admission_stats(exam_id);
 
 -- Center-wise allocation
-CREATE MATERIALIZED VIEW center_allocation_stats AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS center_allocation_stats AS
 SELECT
     ec.id AS center_id,
     ec.code AS center_code,
@@ -863,10 +861,10 @@ LEFT JOIN exam_attendance ea ON ea.exam_shift_id IN (SELECT id FROM exam_shifts 
 LEFT JOIN online_exam_sessions oes ON oes.exam_shift_id IN (SELECT id FROM exam_shifts WHERE exam_center_id = ec.id)
 GROUP BY ec.id, ec.code, ec.name, ec.city, ec.state, ec.total_capacity, ec.allocated_capacity, ec.available_capacity;
 
-CREATE UNIQUE INDEX idx_center_allocation_stats_center ON center_allocation_stats(center_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_center_allocation_stats_center ON center_allocation_stats(center_id);
 
 -- Counseling seat statistics
-CREATE MATERIALIZED VIEW counseling_seat_stats AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS counseling_seat_stats AS
 SELECT
     cr.id AS round_id,
     cr.round_number,
@@ -902,7 +900,7 @@ GROUP BY cr.id, cr.round_number, cr.round_name, i.id, i.code, i.name, i.type, i.
          sm.general_seats, sm.ews_seats, sm.obc_ncl_seats, sm.sc_seats, sm.st_seats, sm.tfw_seats, sm.km_seats, sm.os_seats,
          sm.seats_filled, sm.seats_vacant;
 
-CREATE UNIQUE INDEX idx_counseling_seat_stats_round_program ON counseling_seat_stats(round_id, program_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_counseling_seat_stats_round_program ON counseling_seat_stats(round_id, program_id);
 
 -- Function to refresh all materialized views
 CREATE OR REPLACE FUNCTION refresh_admission_analytics()
@@ -911,7 +909,5 @@ BEGIN
     REFRESH MATERIALIZED VIEW CONCURRENTLY admission_stats;
     REFRESH MATERIALIZED VIEW CONCURRENTLY center_allocation_stats;
     REFRESH MATERIALIZED VIEW CONCURRENTLY counseling_seat_stats;
-    REFRESH MATERIALIZED VIEW CONCURRENTLY student_stats;
-    REFRESH MATERIALIZED VIEW CONCURRENTLY course_analytics;
 END;
 $$ LANGUAGE plpgsql;

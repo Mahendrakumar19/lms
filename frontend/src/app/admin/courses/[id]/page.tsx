@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type DragEvent } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -14,6 +14,9 @@ import {
   ExternalLink,
   ChevronLeft,
   Radio,
+  GripVertical,
+  ChevronUp,
+  ChevronDown,
 } from 'lucide-react';
 import { adminApi } from '@/services/api';
 import {
@@ -52,6 +55,29 @@ interface Section {
   lessons: Lesson[];
 }
 
+type ReorderItem = { id: string; sectionId?: string };
+
+function ReorderControls({ label, index, count, busy, onDrag, onMove }: {
+  label: string; index: number; count: number; busy: boolean;
+  onDrag: (event: DragEvent<HTMLElement>) => void;
+  onMove: (offset: number) => void;
+}) {
+  if (count < 2) return null;
+  return (
+    <div className="flex items-center gap-1 text-slate-500">
+      <span draggable={!busy} onDragStart={onDrag} className="cursor-grab p-1" title={`Drag ${label} to reorder`}>
+        <GripVertical className="h-4 w-4" aria-hidden="true" />
+      </span>
+      <button type="button" disabled={busy || index === 0} aria-label={`Move ${label} up`} onClick={() => onMove(-1)} className="p-1 disabled:opacity-30">
+        <ChevronUp className="h-4 w-4" />
+      </button>
+      <button type="button" disabled={busy || index === count - 1} aria-label={`Move ${label} down`} onClick={() => onMove(1)} className="p-1 disabled:opacity-30">
+        <ChevronDown className="h-4 w-4" />
+      </button>
+    </div>
+  );
+}
+
 interface CourseDetail {
   id: string;
   title: string;
@@ -86,6 +112,9 @@ export default function AdminCourseBuilderPage() {
   const [activeTab, setActiveTab] = useState<'curriculum' | 'settings'>('curriculum');
   const [savingSettings, setSavingSettings] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [dragged, setDragged] = useState<ReorderItem | null>(null);
+  const [reordering, setReordering] = useState(false);
+  const [reorderError, setReorderError] = useState('');
 
   // Course settings form
   const [courseForm, setCourseForm] = useState({
@@ -122,6 +151,49 @@ export default function AdminCourseBuilderPage() {
 
   // Stream credentials modal
   const [streamCreds, setStreamCreds] = useState<any | null>(null);
+
+  async function moveItem(item: ReorderItem, targetIndex: number) {
+    if (!course || reordering) return;
+    const items = item.sectionId ? course.sections.find(section => section.id === item.sectionId)?.lessons ?? [] : course.sections;
+    const ids = items.map(entry => entry.id);
+    const originalIndex = ids.indexOf(item.id);
+    if (originalIndex < 0 || targetIndex < 0 || targetIndex >= ids.length || originalIndex === targetIndex) return;
+    ids.splice(originalIndex, 1);
+    ids.splice(targetIndex, 0, item.id);
+    setReordering(true);
+    setReorderError('');
+    try {
+      const order = item.sectionId ? { kind: 'lessons' as const, sectionId: item.sectionId, ids } : { kind: 'sections' as const, ids };
+      await adminApi.reorderCourse(course.id, order);
+      const positions = new Map(ids.map((id, index) => [id, index]));
+      setCourse(current => current && ({
+        ...current,
+        sections: item.sectionId
+          ? current.sections.map(section => section.id === item.sectionId ? {
+            ...section, lessons: [...section.lessons].sort((a, b) => (positions.get(a.id) ?? 0) - (positions.get(b.id) ?? 0))
+          } : section)
+          : [...current.sections].sort((a, b) => (positions.get(a.id) ?? 0) - (positions.get(b.id) ?? 0))
+            .map((section, index) => ({ ...section, orderIndex: index + 1 }))
+      }));
+    } catch (error) {
+      setReorderError(error instanceof Error ? error.message : 'Could not save curriculum order.');
+    } finally {
+      setReordering(false);
+    }
+  }
+
+  function startDrag(event: DragEvent<HTMLElement>, item: ReorderItem) {
+    event.dataTransfer.setData('text/plain', item.id);
+    event.dataTransfer.effectAllowed = 'move';
+    setDragged(item);
+  }
+
+  function dropItem(event: DragEvent<HTMLElement>, index: number, sectionId?: string) {
+    if (!dragged || dragged.sectionId !== sectionId) return;
+    event.preventDefault();
+    void moveItem(dragged, index);
+    setDragged(null);
+  }
 
   const loadCourse = async () => {
     setLoading(true);
@@ -381,7 +453,8 @@ export default function AdminCourseBuilderPage() {
             key: 'curriculum',
             label: `Curriculum (${course.sections?.length || 0} Sections)`,
             children: (
-              <div className="space-y-4 mt-4">
+              <div className="space-y-4 mt-4" onDragEnd={() => setDragged(null)}>
+                {reorderError && <p role="alert" className="text-sm text-red-700">{reorderError}</p>}
                 {!course.sections || course.sections.length === 0 ? (
                   <Card className="p-12 text-center">
                     <p className="text-sm font-semibold text-slate-800 mb-1">No sections yet</p>
@@ -397,11 +470,13 @@ export default function AdminCourseBuilderPage() {
                   course.sections.map((sec, idx) => (
                     <Card key={sec.id} className="overflow-hidden" padding="none">
                       {/* Section Header */}
-                      <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                      <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3"
+                        onDragOver={event => { if (dragged && !dragged.sectionId) event.preventDefault(); }}
+                        onDrop={event => dropItem(event, idx)}>
                         <div>
                           <div className="flex items-center gap-2">
                             <span className="text-xs font-bold text-slate-400">SECTION {idx + 1}</span>
-                            <h3 className="font-bold text-sm text-slate-900">{sec.title}</h3>
+                            <h3 className="admin-subheading text-slate-900">{sec.title}</h3>
                             <Badge variant="info" size="xs">{sec.lessons?.length || 0} lessons</Badge>
                           </div>
                           {sec.description && (
@@ -409,6 +484,8 @@ export default function AdminCourseBuilderPage() {
                           )}
                         </div>
                         <div className="flex items-center gap-2">
+                          <ReorderControls label={sec.title} index={idx} count={course.sections.length} busy={reordering}
+                            onDrag={event => startDrag(event, { id: sec.id })} onMove={offset => void moveItem({ id: sec.id }, idx + offset)} />
                           <Button variant="primary" size="xs" onClick={() => openNewLesson(sec.id)}>
                             <Plus className="w-3.5 h-3.5 mr-1" />
                             Add Lesson
@@ -429,10 +506,12 @@ export default function AdminCourseBuilderPage() {
                         </div>
                       ) : (
                         <div className="divide-y divide-slate-100">
-                          {sec.lessons.map((les) => (
+                          {sec.lessons.map((les, lessonIndex) => (
                             <div
                               key={les.id}
                               className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70"
+                              onDragOver={event => { if (dragged?.sectionId === sec.id) event.preventDefault(); }}
+                              onDrop={event => dropItem(event, lessonIndex, sec.id)}
                             >
                               <div className="flex items-center gap-3 min-w-0">
                                 {getLessonIcon(les.type)}
@@ -448,6 +527,9 @@ export default function AdminCourseBuilderPage() {
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5">
+                                <ReorderControls label={les.title} index={lessonIndex} count={sec.lessons.length} busy={reordering}
+                                  onDrag={event => startDrag(event, { id: les.id, sectionId: sec.id })}
+                                  onMove={offset => void moveItem({ id: les.id, sectionId: sec.id }, lessonIndex + offset)} />
                                 <Button variant="secondary" size="xs" onClick={() => handleStreamCreds(les.id)} title="OBS Live Stream Credentials">
                                   <Radio className="w-3.5 h-3.5 mr-1" />
                                   OBS

@@ -4,9 +4,11 @@
   "main": "server.ts",
   "scripts": {
     "dev": "nodemon --ignore database_store.json --exec ts-node -T server.ts",
-    "build": "prisma generate && tsc",
+    "build": "prisma generate && tsc && npm run copy:scripts",
+    "copy:scripts": "node -e \"require('fs').copyFileSync('scripts/auto-allot-centers.js','dist/scripts/auto-allot-centers.js')\"",
     "postinstall": "prisma generate",
-    "start": "npx prisma db push --accept-data-loss && node dist/server.js",
+    "start": "node dist/server.js",
+    "db:bootstrap": "prisma db push",
     "start:prod": "NODE_ENV=production node dist/server.js",
     "lint": "eslint src/**/*.ts --fix",
     "type-check": "tsc --noEmit",

@@ -1,27 +1,30 @@
 import { Router, Request, Response } from 'express';
-import { authenticate, optionalAuth, AuthRequest } from '../middleware/auth';
-import { requireAdmin } from '../middleware/role';
+import { authenticate, AuthRequest } from '../middleware/auth';
 import { lmsDB } from '../dbPostgres';
+import { inOrg, enrolledOrStaff, isStaff } from '../services/tenant';
+import { studentAttempt } from '../services/quizVisibility';
+import { isLiveQuiz } from '../services/liveExam';
 
 const router = Router();
 
 // GET /api/quizzes/:id - Get quiz detail with questions (without answers for students)
-router.get('/:id', optionalAuth, async (req: AuthRequest, res: Response) => {
+router.get('/:id', authenticate, inOrg('quiz', 'params.id'), enrolledOrStaff, async (req: AuthRequest, res: Response) => {
   try {
     const { id: rawId } = req.params;
     const quizId = Array.isArray(rawId) ? rawId[0] : rawId;
     const quiz = await lmsDB.getQuizById?.(quizId);
 
-    // Fallback: search in quizzes by course if direct lookup not available
-    if (!quiz) {
-      // We need to find which course this quiz belongs to
-      // For now, return 404
+    if (!quiz || (!isStaff(req) && quiz.is_published === false)) {
       res.status(404).json({ success: false, error: 'Quiz not found' });
       return;
     }
 
+    if (!isStaff(req) && await isLiveQuiz(quizId)) {
+      res.status(403).json({ success: false, error: 'Open this quiz through your scheduled live exam.' });
+      return;
+    }
     const questions = await lmsDB.getQuestionsByQuizId(quizId);
-    const isAdmin = req.user?.role === 'admin' || req.user?.role === 'faculty';
+    const isAdmin = isStaff(req);
 
     // Strip correct answers and explanations for students taking the test
     const sanitizedQuestions = questions.map((q: any) => {
@@ -54,13 +57,22 @@ router.get('/:id', optionalAuth, async (req: AuthRequest, res: Response) => {
 });
 
 // POST /api/quizzes/:id/submit - Submit quiz attempt and calculate score
-router.post('/:id/submit', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/:id/submit', authenticate, inOrg('quiz', 'params.id'), enrolledOrStaff, async (req: AuthRequest, res: Response) => {
   const { id: rawId } = req.params;
   const quizId = Array.isArray(rawId) ? rawId[0] : rawId;
   const { answers, timeSpentSeconds, proctorData } = req.body; // { [questionId]: selectedOptionIndex }
 
   try {
     const quiz = await lmsDB.getQuizById?.(quizId);
+    if (!quiz || (!isStaff(req) && quiz.is_published === false)) {
+      res.status(404).json({ success: false, error: 'Quiz not found' });
+      return;
+    }
+    const revealAnswers = isStaff(req);
+    if (!revealAnswers && await isLiveQuiz(quizId)) {
+      res.status(403).json({ success: false, error: 'Submit this quiz through your scheduled live exam.' });
+      return;
+    }
     const questions = await lmsDB.getQuestionsByQuizId(quizId);
     let score = 0;
     let totalMarks = 0;
@@ -79,9 +91,9 @@ router.post('/:id/submit', authenticate, async (req: AuthRequest, res: Response)
       evaluatedAnswers.push({
         questionId: q.id,
         userAnswer,
-        correctAnswer: q.correct_answer,
+        correctAnswer: revealAnswers ? q.correct_answer : undefined,
         isCorrect,
-        explanation: q.explanation,
+        explanation: revealAnswers ? q.explanation : undefined,
         marksAwarded: isCorrect ? qMarks : 0
       });
     }
@@ -114,7 +126,7 @@ router.post('/:id/submit', authenticate, async (req: AuthRequest, res: Response)
         totalMarks,
         percentage,
         passed,
-        answers: evaluatedAnswers
+        answers: revealAnswers ? evaluatedAnswers : studentAttempt({ answers: evaluatedAnswers, show_results_immediately: quiz.show_results_immediately }).answers
       }
     });
   } catch (err: any) {
@@ -123,12 +135,12 @@ router.post('/:id/submit', authenticate, async (req: AuthRequest, res: Response)
 });
 
 // GET /api/quizzes/:id/my-attempts - Get current student's attempts for a quiz
-router.get('/:id/my-attempts', authenticate, async (req: AuthRequest, res: Response) => {
+router.get('/:id/my-attempts', authenticate, inOrg('quiz', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const { id: rawId } = req.params;
     const quizId = Array.isArray(rawId) ? rawId[0] : rawId;
     const attempts = await lmsDB.getQuizAttemptsByUserAndQuiz(req.user!.userId, quizId);
-    res.json({ success: true, data: attempts });
+    res.json({ success: true, data: isStaff(req) ? attempts : attempts.map(studentAttempt) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

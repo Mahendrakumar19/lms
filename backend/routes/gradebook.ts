@@ -2,14 +2,14 @@ import { Router, Request, Response } from 'express';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { requireAdmin, requireFaculty } from '../middleware/role';
 import { lmsDB } from '../dbPostgres';
+import { inOrg } from '../services/tenant';
 
 const router = Router();
 
 // GET /api/gradebook/courses/:courseId - Get comprehensive gradebook for a course
-router.get('/courses/:courseId', authenticate, requireFaculty, async (req: AuthRequest, res: Response) => {
+router.get('/courses/:courseId', authenticate, requireFaculty, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
   try {
-    const { courseId: rawCourseId } = req.params;
-    const courseId = Array.isArray(rawCourseId) ? rawCourseId[0] : rawCourseId;
+    const courseId = res.locals.owner.courseId;
 
     // Get all enrolled students for this course
     const enrolledStudents = await lmsDB.getTestSeriesEnrolledStudents(courseId, req.user!.organizationId || 'default-org');

@@ -16,6 +16,8 @@ interface ExamToken {
   endTime: string;
   centerName: string;
   duration: number;
+  canStart: boolean;
+  resuming: boolean;
   requiresSEB: boolean;
   requiresCamera: boolean;
   requiresMic: boolean;
@@ -38,72 +40,61 @@ function PreExamCheckPage() {
 
   const [examInfo, setExamInfo] = useState<ExamToken | null>(null);
   const [checks, setChecks] = useState<CheckResult[]>([]);
-  const [loading, setLoading] = useState(true);
   const [validatingToken, setValidatingToken] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [allPassed, setAllPassed] = useState(false);
   const [startExam, setStartExam] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const videoRef = useRef<HTMLVideoElement>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  // Warnings do not stop a student from starting; failed or unfinished checks do.
+  const allPassed = checks.length > 0 && checks.every(c => c.status === 'pass' || c.status === 'warning');
+  const isOpen = Boolean(examInfo && (examInfo.canStart || now >= Date.parse(examInfo.startTime)));
 
   // Validate token on load
   useEffect(() => {
-    validateToken();
+    let active = true;
+    (async () => {
+      if (!token) {
+        setError('Invalid or missing exam token');
+        setValidatingToken(false);
+        return;
+      }
+      try {
+        const { data } = await lmsApi.validateExamToken(token);
+        if (!active) return;
+        setExamInfo(data);
+        setValidatingToken(false);
+        await runAllChecks(data, () => active);
+      } catch (e: any) {
+        if (active) setError(e.message || 'Failed to validate exam token');
+      } finally {
+        if (active) setValidatingToken(false);
+      }
+    })();
+    const clock = setInterval(() => setNow(Date.now()), 5000);
+    return () => {
+      active = false;
+      clearInterval(clock);
+      streamRef.current?.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
-  const validateToken = async () => {
-    if (!token) {
-      setError('Invalid or missing exam token');
-      setValidatingToken(false);
-      return;
-    }
-    try {
-      const res = await lmsApi.validateExamToken(token);
-      if (res.success && res.data) {
-        setExamInfo(res.data);
-        initializeChecks();
-      } else {
-        setError(res.error || 'Invalid exam token. Token may have expired or already been used.');
-      }
-    } catch (e: any) {
-      setError(e.message || 'Failed to validate exam token');
-    } finally {
-      setValidatingToken(false);
-    }
-  };
-
-  const initializeChecks = () => {
-    const checkList: CheckResult[] = [
-      { name: 'Browser Compatibility', status: 'pending', message: 'Checking browser support...' },
-      { name: 'Camera Access', status: 'pending', message: 'Checking camera permission...' },
-      { name: 'Microphone Access', status: 'pending', message: 'Checking microphone permission...' },
-      { name: 'Screen Resolution', status: 'pending', message: 'Checking display resolution...' },
-      { name: 'Internet Connection', status: 'pending', message: 'Testing network connectivity...' },
-      { name: 'SEB Compatibility', status: 'pending', message: 'Checking Safe Exam Browser...' },
-      { name: 'Device Fingerprint', status: 'pending', message: 'Verifying device registration...' },
-      { name: 'VPN/Proxy Detection', status: 'pending', message: 'Checking for VPN/Proxy...' },
+  const runAllChecks = async (info: ExamToken, isActive: () => boolean) => {
+    const steps: [string, () => Promise<Partial<CheckResult>>][] = [
+      ['Browser Compatibility', checkBrowser],
+      ['Camera Access', () => checkCamera(info.requiresCamera)],
+      ['Microphone Access', () => checkMicrophone(info.requiresMic)],
+      ['Screen Resolution', checkScreenResolution],
+      ['Internet Connection', checkInternetConnection],
+      ['SEB Compatibility', () => checkSEB(info.requiresSEB)],
+      ['Device Fingerprint', checkDeviceFingerprint],
+      ['VPN/Proxy Detection', checkVPNProxy],
     ];
-    setChecks(checkList);
-    runAllChecks();
-  };
-
-  const runAllChecks = async () => {
-    if (!examInfo) return;
-
-    // Run checks sequentially with small delays for UI feedback
-    await runCheck(0, checkBrowser);
-    await runCheck(1, () => checkCamera(examInfo.requiresCamera));
-    await runCheck(2, () => checkMicrophone(examInfo.requiresMic));
-    await runCheck(3, checkScreenResolution);
-    await runCheck(4, checkInternetConnection);
-    await runCheck(5, () => checkSEB(examInfo.requiresSEB));
-    await runCheck(6, checkDeviceFingerprint);
-    await runCheck(7, checkVPNProxy);
-
-    const passed = checks.every(c => c.status === 'pass');
-    setAllPassed(passed);
-    setLoading(false);
+    setChecks(steps.map(([name]) => ({ name, status: 'pending', message: 'Checking...' })));
+    for (let index = 0; index < steps.length && isActive(); index++) await runCheck(index, steps[index][1]);
   };
 
   const runCheck = async (index: number, checkFn: () => Promise<Partial<CheckResult>>) => {
@@ -214,7 +205,7 @@ function PreExamCheckPage() {
   const checkInternetConnection = async (): Promise<Partial<CheckResult>> => {
     const start = performance.now();
     try {
-      await fetch('/api/health', { method: 'HEAD', cache: 'no-cache' });
+      await lmsApi.checkServer();
       const latency = Math.round(performance.now() - start);
 
       let status: 'pass' | 'warning' = 'pass';
@@ -287,9 +278,9 @@ function PreExamCheckPage() {
       const res = await lmsApi.validateDeviceFingerprint(token, fingerprint);
 
       return {
-        status: res.success ? 'pass' : 'fail',
-        message: res.success ? 'Device fingerprint verified' : 'Device not registered for this exam',
-        details: `Fingerprint: ${fingerprint} | ${res.success ? 'Authorized device' : res.message || 'Register this device first'}`
+        status: res.data.valid ? 'pass' : 'warning',
+        message: res.data.message,
+        details: `Fingerprint: ${fingerprint}`
       };
     } catch (e: any) {
       return {
@@ -304,9 +295,9 @@ function PreExamCheckPage() {
     try {
       const res = await lmsApi.checkVPNProxy();
       return {
-        status: res.data?.isVPN ? 'fail' : 'pass',
-        message: res.data?.isVPN ? 'VPN/Proxy detected - Access denied' : 'No VPN/Proxy detected',
-        details: res.data?.isVPN ? `Detected: ${res.data.type} (${res.data.country})` : 'Direct connection confirmed'
+        status: res.data?.isVpn ? 'fail' : 'pass',
+        message: res.data?.isVpn ? 'VPN/Proxy detected - turn it off and retry' : 'No VPN/Proxy detected',
+        details: res.data?.message
       };
     } catch {
       return {
@@ -318,7 +309,7 @@ function PreExamCheckPage() {
   };
 
   const handleStartExam = () => {
-    if (allPassed) {
+    if (allPassed && isOpen) {
       setStartExam(true);
       // Navigate to live exam page with token
       router.push(`/student/exam/live/${token}`);
@@ -359,7 +350,7 @@ function PreExamCheckPage() {
           <p className="text-black text-sm mb-6">{error}</p>
           <div className="space-y-2 text-xs text-black">
             <p>Please contact your exam center invigilator</p>
-            <p>Or check your admit card for the correct token</p>
+            <p>Or open the exam again from your admit card page</p>
           </div>
           <Link
             href="/student/dashboard"
@@ -413,7 +404,7 @@ function PreExamCheckPage() {
             </div>
             <div>
               <p className="text-xs font-semibold text-black uppercase">Time</p>
-              <p className="font-medium text-black">{examInfo.startTime} - {examInfo.endTime}</p>
+              <p className="font-medium text-black">{[examInfo.startTime, examInfo.endTime].map(time => new Date(time).toLocaleTimeString('en-IN', { timeStyle: 'short' })).join(' - ')}</p>
             </div>
             <div>
               <p className="text-xs font-semibold text-black uppercase">Center</p>
@@ -568,10 +559,10 @@ function PreExamCheckPage() {
             ) : (
               <button
                 onClick={handleStartExam}
-                disabled={loading || !allPassed}
+                disabled={startExam || !allPassed || !isOpen}
                 className="w-full py-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-black disabled:cursor-not-allowed text-white font-semibold text-lg transition-all shadow-lg shadow-blue-600/20 flex items-center justify-center gap-3"
               >
-                {loading ? (
+                {startExam ? (
                   <>
                     <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
                     Starting Exam...
@@ -579,7 +570,9 @@ function PreExamCheckPage() {
                 ) : (
                   <>
                     <span className="text-2xl">🚀</span>
-                    Start Exam Now
+                    {!allPassed ? 'Running checks…'
+                      : !isOpen ? `Opens ${new Date(examInfo.startTime).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}`
+                      : examInfo.resuming ? 'Continue Exam' : 'Start Exam Now'}
                   </>
                 )}
               </button>
@@ -595,15 +588,6 @@ function PreExamCheckPage() {
       </div>
     </div>
   );
-}
-
-// Extend API types
-declare module '@/services/api' {
-  interface LmsApi {
-    validateExamToken: (token: string) => Promise<any>;
-    validateDeviceFingerprint: (token: string, fingerprint: string) => Promise<any>;
-    checkVPNProxy: () => Promise<any>;
-  }
 }
 
 function PreExamCheckPageWrapper() {

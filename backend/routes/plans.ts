@@ -1,6 +1,8 @@
 import { Router, Response } from 'express';
 import { query, queryOne, execute } from '../config/database';
 import { authenticate, AuthRequest } from '../middleware/auth';
+import { requireAdmin, requireSuperAdmin } from '../middleware/role';
+import { orgOf, loadManagedUser } from '../services/tenant';
 import { v4 as uuidv4 } from 'uuid';
 
 const router = Router();
@@ -232,12 +234,18 @@ async function ensurePlanTables(): Promise<void> {
   tablesEnsured = true;
 }
 
-function requireAdmin(req: AuthRequest, res: Response, next: () => void) {
-  if (!req.user || String(req.user.role || '').toUpperCase() !== 'ADMIN') {
-    res.status(403).json({ success: false, message: 'Admin access required' });
-    return;
-  }
-  next();
+// Roles an admin can assign in the plans screen, as stored in users.role (what requireRole compares with).
+const STORED_ROLES: Record<string, string> = {
+  STUDENT: 'student', PROFESSIONAL: 'PROFESSIONAL', BUSINESS_ADMIN: 'BUSINESS_ADMIN',
+  INSTRUCTOR: 'faculty', FACULTY: 'faculty', INVIGILATOR: 'invigilator', ADMIN: 'admin',
+};
+
+// Choosing a plan is self-service, so it may only move a learner between the learner roles. Plans whose
+// role carries authority (ADMIN, INVIGILATOR, ...) need an admin to assign that role.
+async function applySelfServiceRole(req: AuthRequest, planRole: string): Promise<string> {
+  if (req.user!.role !== 'student' || !['STUDENT', 'PROFESSIONAL'].includes(planRole)) return req.user!.role;
+  await execute(`UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2`, [STORED_ROLES[planRole], req.user!.userId]);
+  return planRole;
 }
 
 // Public: Get all active plans and feature catalog
@@ -311,7 +319,7 @@ router.post('/select', authenticate, async (req: AuthRequest, res: Response) => 
     const { planId, planSlug, customFeatures } = req.body;
 
     const plan = await queryOne<any>(
-      `SELECT id, name, assigned_role as "assignedRole", features
+      `SELECT id, name, price, assigned_role as "assignedRole", features
        FROM access_plans
        WHERE (id = $1 OR slug = $2) AND is_active = true
        LIMIT 1`,
@@ -322,10 +330,13 @@ router.post('/select', authenticate, async (req: AuthRequest, res: Response) => 
       res.status(404).json({ success: false, message: 'Selected plan not found' });
       return;
     }
+    if (!/^(?:₹\s*)?0(?:\.0+)?$/.test(String(plan.price).trim())) {
+      res.status(409).json({ success: false, error: 'This plan requires verified billing or administrator activation.', code: 'PLAN_BILLING_REQUIRED' });
+      return;
+    }
 
-    const sanitizedCustom = Array.isArray(customFeatures)
-      ? customFeatures.filter((f: any) => typeof f === 'string')
-      : [];
+    const availableFeatures = new Set(Array.isArray(plan.features) ? plan.features : []);
+    const sanitizedCustom = Array.isArray(customFeatures) ? customFeatures.filter(feature => availableFeatures.has(feature)) : [];
 
     await execute(
       `INSERT INTO user_plan_access (user_id, plan_id, custom_features, updated_by, updated_at)
@@ -338,11 +349,7 @@ router.post('/select', authenticate, async (req: AuthRequest, res: Response) => 
       [userId, plan.id, JSON.stringify(sanitizedCustom)]
     );
 
-    // Update user's role to match plan's assigned_role unless user is already ADMIN
-    const isCurrentAdmin = String(req.user!.role || '').toUpperCase() === 'ADMIN';
-    if (!isCurrentAdmin && plan.assignedRole) {
-      await execute(`UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2`, [plan.assignedRole, userId]);
-    }
+    const assignedRole = await applySelfServiceRole(req, plan.assignedRole);
 
     const planFeatures: string[] = Array.isArray(plan.features) ? plan.features : [];
     const effectiveFeatures = Array.from(new Set([...planFeatures, ...sanitizedCustom]));
@@ -353,7 +360,7 @@ router.post('/select', authenticate, async (req: AuthRequest, res: Response) => 
       data: {
         planId: plan.id,
         planName: plan.name,
-        assignedRole: isCurrentAdmin ? 'ADMIN' : plan.assignedRole,
+        assignedRole,
         effectiveFeatures,
       },
     });
@@ -386,7 +393,7 @@ router.get('/admin/all', authenticate, requireAdmin, async (_req: AuthRequest, r
 });
 
 // Admin: Create a new plan
-router.post('/admin', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.post('/admin', authenticate, requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     await ensurePlanTables();
     const { name, slug, category, price, period, badge, description, assignedRole, features, isActive, sortOrder } = req.body;
@@ -424,7 +431,7 @@ router.post('/admin', authenticate, requireAdmin, async (req: AuthRequest, res: 
 });
 
 // Admin: Update a plan
-router.put('/admin/:id', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.put('/admin/:id', authenticate, requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     await ensurePlanTables();
     const { id } = req.params;
@@ -472,7 +479,7 @@ router.put('/admin/:id', authenticate, requireAdmin, async (req: AuthRequest, re
 });
 
 // Admin: Delete a plan
-router.delete('/admin/:id', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.delete('/admin/:id', authenticate, requireSuperAdmin, async (req: AuthRequest, res: Response) => {
   try {
     await ensurePlanTables();
     await execute(`DELETE FROM access_plans WHERE id = $1`, [req.params.id]);
@@ -483,7 +490,7 @@ router.delete('/admin/:id', authenticate, requireAdmin, async (req: AuthRequest,
 });
 
 // Admin: List users with their role, assigned plan, and custom feature permissions
-router.get('/admin/users', authenticate, requireAdmin, async (_req: AuthRequest, res: Response) => {
+router.get('/admin/users', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
     await ensurePlanTables();
     const users = await query(
@@ -493,8 +500,10 @@ router.get('/admin/users', authenticate, requireAdmin, async (_req: AuthRequest,
        FROM users u
        LEFT JOIN user_plan_access upa ON u.id = upa.user_id
        LEFT JOIN access_plans ap ON upa.plan_id = ap.id
+       WHERE COALESCE(u.organization_id, 'default-org') = $1
        ORDER BY u.created_at DESC
-       LIMIT 200`
+       LIMIT 200`,
+      [orgOf(req)]
     );
     res.json({ success: true, data: users });
   } catch (err: any) {
@@ -509,8 +518,18 @@ router.put('/admin/users/:userId', authenticate, requireAdmin, async (req: AuthR
     const { userId } = req.params;
     const { role, planId, customFeatures } = req.body;
 
-    if (role) {
-      await execute(`UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2`, [role, userId]);
+    const { failure } = await loadManagedUser(req, String(userId));
+    if (failure) {
+      res.status(failure.status).json({ ...failure.body, message: failure.body.error });
+      return;
+    }
+    const storedRole = role ? STORED_ROLES[String(role).toUpperCase()] : undefined;
+    if (role && !storedRole) {
+      res.status(400).json({ success: false, message: 'Invalid role' });
+      return;
+    }
+    if (storedRole) {
+      await execute(`UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2`, [storedRole, userId]);
     }
 
     const sanitizedCustom = Array.isArray(customFeatures)
@@ -534,7 +553,7 @@ router.put('/admin/users/:userId', authenticate, requireAdmin, async (req: AuthR
   }
 });
 
-// Authenticated: Plan Checkout & Instant Activation
+// Free plans can activate immediately. Paid plans require confirmed billing.
 router.post('/checkout', authenticate, async (req: AuthRequest, res: Response) => {
   try {
     await ensurePlanTables();
@@ -553,6 +572,10 @@ router.post('/checkout', authenticate, async (req: AuthRequest, res: Response) =
       res.status(404).json({ success: false, message: 'Plan not found' });
       return;
     }
+    if (!/^(?:₹\s*)?0(?:\.0+)?$/.test(String(plan.price).trim())) {
+      res.status(409).json({ success: false, error: 'Online billing is unavailable for this plan.', code: 'PLAN_BILLING_REQUIRED' });
+      return;
+    }
 
     await execute(
       `INSERT INTO user_plan_access (user_id, plan_id, custom_features, updated_by, updated_at)
@@ -564,10 +587,7 @@ router.post('/checkout', authenticate, async (req: AuthRequest, res: Response) =
       [userId, plan.id]
     );
 
-    const isCurrentAdmin = String(req.user!.role || '').toUpperCase() === 'ADMIN';
-    if (!isCurrentAdmin && plan.assignedRole) {
-      await execute(`UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2`, [plan.assignedRole, userId]);
-    }
+    const assignedRole = await applySelfServiceRole(req, plan.assignedRole);
 
     res.json({
       success: true,
@@ -577,7 +597,7 @@ router.post('/checkout', authenticate, async (req: AuthRequest, res: Response) =
         paymentMethod: paymentMethod || 'online',
         planId: plan.id,
         planName: plan.name,
-        assignedRole: isCurrentAdmin ? 'ADMIN' : plan.assignedRole,
+        assignedRole,
       },
     });
   } catch (err: any) {

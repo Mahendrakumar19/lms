@@ -1,6 +1,7 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { authenticate, AuthRequest } from '../middleware/auth';
+import { authenticate, optionalAuth, AuthRequest } from '../middleware/auth';
+import { inOrg, isStaff, orgOf, canManageCourse } from '../services/tenant';
 import { requireStudent, requireAdmin, requireFaculty } from '../middleware/role';
 import { lmsDB, examSecurityDB, systemDB } from '../dbPostgres';
 import { v4 as uuidv4 } from 'uuid';
@@ -10,6 +11,12 @@ const router = Router();
 // Normalize Express 5 params
 const param = (v: string | string[]): string => (Array.isArray(v) ? v[0] : v);
 
+// The meeting link and password are handed out by /join, after registration has been checked.
+const withoutMeetingAccess = (liveClass: any) => {
+  const { meetingUrl, meeting_url, meetingId, meeting_id, meetingPassword, meeting_password, allowedUserIds, ...visible } = liveClass;
+  return visible;
+};
+
 // ============================================
 // LIVE CLASS SCHEMAS
 // ============================================
@@ -17,14 +24,15 @@ const param = (v: string | string[]): string => (Array.isArray(v) ? v[0] : v);
 const LiveClassSchema = z.object({
   courseId: z.string().uuid(),
   title: z.string().min(1, 'Title is required'),
-  description: z.string().optional(),
+  description: z.string().nullish(),
   startTime: z.string().datetime(),
   endTime: z.string().datetime(),
-  instructorId: z.string().uuid().optional(),
+  instructorId: z.string().uuid().nullish(),
   meetingType: z.enum(['zoom', 'teams', 'meet', 'custom', 'embedded']),
-  meetingUrl: z.string().url().optional(),
-  meetingId: z.string().optional(),
-  meetingPassword: z.string().optional(),
+  meetingUrl: z.string().url('The meeting link is not a valid web address')
+    .refine(url => /^https?:\/\//i.test(url), 'The meeting link must start with http:// or https://').nullish(),
+  meetingId: z.string().nullish(),
+  meetingPassword: z.string().nullish(),
   maxParticipants: z.number().int().min(1).max(10000).default(500),
   isRecordable: z.boolean().default(true),
   isRecorded: z.boolean().default(false),
@@ -46,6 +54,27 @@ const LiveClassSchema = z.object({
   allowedUserIds: z.array(z.string().uuid()).optional()
 });
 
+const END_BEFORE_START = 'The class must end after it starts.';
+
+const canManage = (req: AuthRequest, liveClass: any, courseInstructorId?: string | null): boolean =>
+  req.user?.role === 'admin' || (req.user?.role === 'faculty' && [liveClass?.createdBy, liveClass?.instructorId, courseInstructorId].includes(req.user.userId));
+
+// Admins manage every class of their organization, teachers those of their own courses and the ones they created or teach.
+// Runs right after inOrg('liveClass', ...), which sets the owner.
+async function requireClassManager(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const liveClass = await lmsDB.getLiveClassById(param(req.params.id));
+    if (!canManage(req, liveClass, res.locals.owner.instructorId)) {
+      res.status(403).json({ success: false, error: 'You can only manage live classes of your own courses or that you teach.', code: 'LC_NOT_OWNER' });
+      return;
+    }
+    res.locals.liveClass = liveClass;
+    next();
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}
+
 const ScheduleSchema = z.object({
   liveClassId: z.string().uuid(),
   startTime: z.string().datetime(),
@@ -57,19 +86,25 @@ const ScheduleSchema = z.object({
 // ============================================
 
 // GET /api/lms/live-classes - Public list of published live classes
-router.get('/live-classes', async (req, res) => {
+router.get('/live-classes', optionalAuth, inOrg('course', 'query.courseId', { optional: true }), async (req: AuthRequest, res: Response) => {
   try {
     const { courseId, upcomingOnly = 'false', limit = '100', page = '1' } = req.query;
 
-    const courses = await lmsDB.getCourses(false);
+    // Scheduling page: drafts included; teachers get only the classes they manage.
+    if (isStaff(req) && req.query.includeUnpublished === 'true') {
+      const classes = await lmsDB.getLiveClassesForStaff(orgOf(req), courseId ? res.locals.owner.courseId : null);
+      res.json({ success: true, data: classes.filter(lc => canManage(req, lc, lc.courseInstructorId)) });
+      return;
+    }
 
     let liveClasses: any[] = [];
 
     if (courseId) {
-      liveClasses = await lmsDB.getLiveClassesByCourseId(courseId as string);
+      liveClasses = await lmsDB.getLiveClassesByCourseId(res.locals.owner.courseId);
     } else {
       const pageNum = parseInt(page as string, 10);
       const limitNum = Math.min(parseInt(limit as string, 10), 100);
+      const courses = await lmsDB.getCourses(false, orgOf(req));
       for (const course of courses) {
         const courseClasses = await lmsDB.getLiveClassesByCourseId(course.id);
         liveClasses.push(...courseClasses);
@@ -87,7 +122,7 @@ router.get('/live-classes', async (req, res) => {
 
     res.json({
       success: true,
-      data: filtered,
+      data: isStaff(req) ? filtered : filtered.map(withoutMeetingAccess),
       pagination: {
         page: parseInt(page as string, 10),
         limit: parseInt(limit as string, 10),
@@ -99,7 +134,7 @@ router.get('/live-classes', async (req, res) => {
   }
 });
 
-// GET /api/lms/live-classes/upcoming - Get upcoming live classes for enrolled courses
+// GET /api/lms/live-classes/upcoming - Classes of enrolled courses that are running now or still to come
 router.get('/live-classes/upcoming', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user!.userId;
@@ -107,21 +142,22 @@ router.get('/live-classes/upcoming', authenticate, requireStudent, async (req: A
 
     // Get user's enrolled courses
     const enrollments = await lmsDB.getUserEnrollments(userId, req.user!.organizationId || 'default-org');
-    const courseIds = enrollments.map(e => e.courseId);
+    const courseTitles = new Map(enrollments.map(e => [e.course_id, e.title]));
+    const registered = new Set((await lmsDB.getLiveClassRegistrationsByUser(userId)).map(r => r.live_class_id));
 
     // Get live classes for enrolled courses
-    const liveClasses = await lmsDB.getLiveClassesByCourseIds(courseIds);
+    const liveClasses = await lmsDB.getLiveClassesByCourseIds([...courseTitles.keys()]);
 
-    // Filter upcoming and published
+    // Published, not over yet, and open to this student
     const upcoming = liveClasses.filter(lc => {
       if (!lc.isPublished && lc.isPublished !== 1) return false;
-      if (lc.startTime < now) return false;
-      return true;
+      if (lc.endTime <= now) return false;
+      return lc.accessLevel !== 'specific_users' || Boolean(lc.allowedUserIds?.includes(userId));
     });
 
     res.json({
       success: true,
-      data: upcoming,
+      data: upcoming.map(lc => ({ ...withoutMeetingAccess(lc), courseTitle: courseTitles.get(lc.courseId), isRegistered: registered.has(lc.id) })),
       count: upcoming.length
     });
   } catch (err: any) {
@@ -129,8 +165,24 @@ router.get('/live-classes/upcoming', authenticate, requireStudent, async (req: A
   }
 });
 
+// GET /api/lms/live-classes/me - Get my live class registrations (declared before /:id)
+router.get('/live-classes/me', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.user!.userId;
+    const registrations = await lmsDB.getLiveClassRegistrationsByUser(userId);
+
+    res.json({
+      success: true,
+      data: registrations,
+      count: registrations.length
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // GET /api/lms/live-classes/:id - Get single live class details
-router.get('/live-classes/:id', async (req, res) => {
+router.get('/live-classes/:id', optionalAuth, inOrg('liveClass', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     const liveClass = await lmsDB.getLiveClassById(id);
@@ -146,14 +198,14 @@ router.get('/live-classes/:id', async (req, res) => {
       return;
     }
 
-    res.json({ success: true, data: liveClass });
+    res.json({ success: true, data: isStaff(req) ? liveClass : withoutMeetingAccess(liveClass) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
 // POST /api/lms/live-classes - Admin/Faculty: Create a new live class
-router.post('/live-classes', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/live-classes', authenticate, requireFaculty, inOrg('course', 'body.courseId'), canManageCourse, inOrg('user', 'body.instructorId', { optional: true }), async (req: AuthRequest, res: Response) => {
   try {
     const parsed = LiveClassSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -162,17 +214,12 @@ router.post('/live-classes', authenticate, async (req: AuthRequest, res: Respons
     }
 
     const data = parsed.data;
-
-    // Verify user has access to the course
-    const user = req.user!;
-    const hasAccess = user.role === 'admin' ||
-      user.role === 'faculty' ||
-      await lmsDB.isEnrolled(user.userId, data.courseId);
-
-    if (!hasAccess && user.role !== 'admin' && user.role !== 'faculty') {
-      res.status(403).json({ success: false, error: 'You do not have access to this course.', code: 'LC_403' });
+    if (Date.parse(data.endTime) <= Date.parse(data.startTime)) {
+      res.status(400).json({ success: false, error: END_BEFORE_START });
       return;
     }
+
+    const user = req.user!;
 
     const id = uuidv4();
     const now = new Date().toISOString();
@@ -195,7 +242,7 @@ router.post('/live-classes', authenticate, async (req: AuthRequest, res: Respons
 });
 
 // PUT /api/lms/live-classes/:id - Update live class
-router.put('/live-classes/:id', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.put('/live-classes/:id', authenticate, requireFaculty, inOrg('liveClass', 'params.id'), requireClassManager, inOrg('course', 'body.courseId', { optional: true }), inOrg('user', 'body.instructorId', { optional: true }), async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     const parsed = LiveClassSchema.partial().safeParse(req.body);
@@ -204,7 +251,15 @@ router.put('/live-classes/:id', authenticate, requireAdmin, async (req: AuthRequ
       return;
     }
 
-    const liveClass = await lmsDB.updateLiveClass(id, parsed.data);
+    // partial() still fills in defaults, which would unpublish the class; keep only what was sent.
+    const changes: any = Object.fromEntries(Object.entries(parsed.data).filter(([key]) => key in req.body));
+    const current = res.locals.liveClass;
+    if (Date.parse(changes.endTime ?? current.endTime) <= Date.parse(changes.startTime ?? current.startTime)) {
+      res.status(400).json({ success: false, error: END_BEFORE_START });
+      return;
+    }
+
+    const liveClass = await lmsDB.updateLiveClass(id, changes);
     if (!liveClass) {
       res.status(404).json({ success: false, error: 'Live class not found.', code: 'LC_001' });
       return;
@@ -217,7 +272,7 @@ router.put('/live-classes/:id', authenticate, requireAdmin, async (req: AuthRequ
 });
 
 // DELETE /api/lms/live-classes/:id - Delete live class
-router.delete('/live-classes/:id', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+router.delete('/live-classes/:id', authenticate, requireFaculty, inOrg('liveClass', 'params.id'), requireClassManager, async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     const deleted = await lmsDB.deleteLiveClass(id);
@@ -238,7 +293,7 @@ router.delete('/live-classes/:id', authenticate, requireAdmin, async (req: AuthR
 // ============================================
 
 // POST /api/lms/live-classes/:id/register - Register for live class
-router.post('/live-classes/:id/register', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.post('/live-classes/:id/register', authenticate, requireStudent, inOrg('liveClass', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     const userId = req.user!.userId;
@@ -325,24 +380,8 @@ router.post('/live-classes/:id/register', authenticate, requireStudent, async (r
   }
 });
 
-// GET /api/lms/live-classes/me - Get my live class registrations
-router.get('/live-classes/me', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
-  try {
-    const userId = req.user!.userId;
-    const registrations = await lmsDB.getLiveClassRegistrationsByUser(userId);
-
-    res.json({
-      success: true,
-      data: registrations,
-      count: registrations.length
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
 // POST /api/lms/live-classes/:id/unregister - Unregister from live class
-router.post('/live-classes/:id/unregister', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.post('/live-classes/:id/unregister', authenticate, requireStudent, inOrg('liveClass', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     const userId = req.user!.userId;
@@ -359,21 +398,20 @@ router.post('/live-classes/:id/unregister', authenticate, requireStudent, async 
   }
 });
 
-// GET /api/lms/live-classes/:id/attendees - Get attendees for a live class (Admin only)
-router.get('/live-classes/:id/attendees', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
+// GET /api/lms/live-classes/:id/attendees - Get attendees for a live class
+router.get('/live-classes/:id/attendees', authenticate, requireFaculty, inOrg('liveClass', 'params.id'), requireClassManager, async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
-    const { status = 'registered', limit = '100', page = '1' } = req.query;
+    const status = String(req.query.status || 'REGISTERED').toUpperCase();
+    const limit = Math.min(Math.max(parseInt(String(req.query.limit), 10) || 100, 1), 500);
+    const page = Math.max(parseInt(String(req.query.page), 10) || 1, 1);
 
-    const attendees = await lmsDB.getLiveClassAttendees(id, status as string, parseInt(limit as string, 10), parseInt(page as string, 10));
+    const attendees = await lmsDB.getLiveClassAttendees(id, status, limit, (page - 1) * limit);
 
     res.json({
       success: true,
       data: attendees,
-      pagination: {
-        page: parseInt(page as string, 10),
-        limit: parseInt(limit as string, 10)
-      }
+      pagination: { page, limit }
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -385,7 +423,7 @@ router.get('/live-classes/:id/attendees', authenticate, requireAdmin, async (req
 // ============================================
 
 // POST /api/lms/live-classes/:id/join - Join a live class session
-router.post('/live-classes/:id/join', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.post('/live-classes/:id/join', authenticate, requireStudent, inOrg('liveClass', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     const userId = req.user!.userId;
@@ -444,10 +482,11 @@ router.post('/live-classes/:id/join', authenticate, requireStudent, async (req: 
       data: {
         sessionId,
         joinUrl: liveClass.meetingUrl || liveClass.meetingId ?
-          `${liveClass.meetingUrl || ''}?session=${sessionId}` :
+          `${liveClass.meetingUrl || ''}${liveClass.meetingUrl?.includes('?') ? '&' : '?'}session=${sessionId}` :
           `/student/live-class/${id}?session=${sessionId}`,
         meetingType: liveClass.meetingType,
         meetingId: liveClass.meetingId,
+        meetingPassword: liveClass.meetingPassword,
         startTime: liveClass.startTime,
         endTime: liveClass.endTime,
         waitingRoom: liveClass.waitingRoom
@@ -459,7 +498,7 @@ router.post('/live-classes/:id/join', authenticate, requireStudent, async (req: 
 });
 
 // POST /api/lms/live-classes/:id/leave - Leave a live class session
-router.post('/live-classes/:id/leave', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.post('/live-classes/:id/leave', authenticate, requireStudent, inOrg('liveClass', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     const userId = req.user!.userId;
@@ -477,7 +516,7 @@ router.post('/live-classes/:id/leave', authenticate, requireStudent, async (req:
 });
 
 // GET /api/lms/live-classes/:id/session - Get current session info
-router.get('/live-classes/:id/session', authenticate, requireStudent, async (req: AuthRequest, res: Response) => {
+router.get('/live-classes/:id/session', authenticate, requireStudent, inOrg('liveClass', 'params.id'), async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
     const userId = req.user!.userId;

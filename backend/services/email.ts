@@ -16,12 +16,10 @@ function getTransporter() {
     host: 'smtp.zoho.in',
     port: 587,
     secure: false,
+    requireTLS: true,
     auth: {
       user: email,
       pass: password,
-    },
-    tls: {
-      rejectUnauthorized: false,
     },
   });
 }

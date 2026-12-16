@@ -39,3 +39,30 @@ All disposable fixtures were cleaned up after execution.
 | FAC-05 | Reverse: Org B `GET`/`PUT`/`DELETE` on Org A faculty | `403`, `403`, `403` | `name` remained `'Dr. Alpha'` | **PASS** |
 | FAC-06 | Org A creates faculty with forged `organizationId: org-b-fac-test` | `201` | `organization_id = 'org-a-fac-test'` | **PASS** |
 | FAC-07 | Same-org CRUD (`GET`, `PUT`, `DELETE` by Org A on own faculty) | `200`, `200`, `200` | Created, updated, and deleted | **PASS** |
+
+## Update 2026-12-16: roadmap completion
+
+Role changes are now saved, new users always get the admin's organization, and `faculty.organization_id` is in `schema.prisma`. Faculty pages without a login show only `default-org`; this is intended. Method and full table: [FINAL_API_REGRESSION_REPORT.md](FINAL_API_REGRESSION_REPORT.md).
+
+| Test ID | Scenario | Expected | Actual | Database assertion | Result |
+|---|---|---|---|---|---|
+| X-USR-GET | GET /api/admin/users/:otherOrgId as admin | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-USR-ENR | GET /api/admin/users/:otherOrgId/enrollments as admin | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-USR-PUT | PUT /api/admin/users/:otherOrgId as admin | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-USR-STATUS | PUT /api/auth/users/:otherOrgId/status as admin | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-USR-ROLE | PUT /api/auth/users/:otherOrgId/role as admin | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-PLAN-USER (ST-03) | PUT /api/plans/admin/users/:otherOrgId as admin | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-FAC-GET | GET /api/faculties/:otherOrgId as admin | 403, no data | 403 Forbidden: cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-FAC-PUT | PUT /api/faculties/:otherOrgId as admin | 403, no data | 403 Forbidden: cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-FAC-DEL | DELETE /api/faculties/:otherOrgId as admin | 403, no data | 403 Forbidden: cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-USR-DEL | DELETE /api/admin/users/:otherOrgId as admin | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| X-AUTH-USR-DEL | DELETE /api/auth/users/:otherOrgId as admin | 403, no data | 403 Cross-organization access denied | other org's rows unchanged (all tables) | **PASS** (x2) |
+| N-15 | Create user with forged organization | 200 or 201 | 201 | other org's rows unchanged; stored under own org: true | **PASS** (x2) |
+| N-16 | Create faculty with forged organization | 201 | 201 | other org's rows unchanged; stored under own org: true | **PASS** (x2) |
+| PB-01 | Anonymous faculty list is the default organization only | 200 | 200 | no tenant rows: true | **PASS** |
+| PB-02 | Anonymous faculty detail of a tenant's member | 403 | 403 | n/a | **PASS** |
+| R-ORGADM-12 | Org admin edits a super-admin of the same org | 403 | 403 Platform administrator access required | role unchanged: true | **PASS** (x2) |
+| PL-04 | Admin assigns INSTRUCTOR through plans screen | 200 | 200 User role & plan access updated | stored as faculty: true | **PASS** (x2) |
+| PL-05 | Plans screen cannot mint a super_admin | 400 | 400 Invalid role | role unchanged: true | **PASS** (x2) |
+| PL-06 | Admin role change is stored (admin/users) | 200 | 200 User updated successfully | stored: true | **PASS** (x2) |
+| PL-07 | Demoted user loses access at once with the old token | 403 | 403 Access denied. Required role: faculty or admin | n/a | **PASS** (x2) |

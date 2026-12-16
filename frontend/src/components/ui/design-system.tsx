@@ -1,6 +1,6 @@
 'use client';
 
-import { ReactNode, forwardRef, ButtonHTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes, useState, useRef, useEffect } from 'react';
+import { ReactNode, forwardRef, ButtonHTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes, useState, useRef, useEffect, useId, type KeyboardEvent } from 'react';
 
 // ============================================
 // DESIGN TOKENS
@@ -245,6 +245,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     return (
       <button
         ref={ref}
+        data-ui-button={variant}
+        data-ui-size={size}
         className={cn(
           baseStyles,
           variantStyles[variant],
@@ -499,6 +501,9 @@ export function Card({ children, className, style, padding = 'md', hover = false
 
   return (
     <div
+      data-ui-card={variant}
+      data-ui-padding={padding}
+      data-ui-highlighted={highlighted || undefined}
       className={cn(
         'rounded-xl transition-all duration-200',
         bordered && 'border',
@@ -817,7 +822,7 @@ function Table<T = unknown>(
     const { columns, data, keyExtractor, striped = true, hoverable = true, emptyMessage = 'No data available', className } = props as DataTableProps<T>;
 
     return (
-      <div className={cn('overflow-x-auto rounded-xl border border-neutral-200', className)}>
+      <div data-ui-table className={cn('overflow-x-auto rounded-xl border border-neutral-200', className)}>
         <table className="w-full text-sm" role="table">
           <thead className="bg-white border-b border-neutral-200">
             <tr>
@@ -869,7 +874,7 @@ function Table<T = unknown>(
   // Compound API: <Table><Table.Head>...<Table.Body>...</Table.Body></Table>
   const { className, children } = props as { className?: string; children?: React.ReactNode };
   return (
-    <div className={cn('overflow-x-auto rounded-xl border border-neutral-200', className)}>
+    <div data-ui-table className={cn('overflow-x-auto rounded-xl border border-neutral-200', className)}>
       <table className="w-full text-left border-collapse">
         {children}
       </table>
@@ -981,6 +986,33 @@ export interface ModalProps {
 
 export function Modal({ open, isOpen: controlledIsOpen, onClose, title, description, children, size = 'md', closeOnOverlayClick = true, showCloseButton = true }: ModalProps) {
   const isOpen = open ?? controlledIsOpen ?? false;
+  const titleId = useId();
+  const descriptionId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isOpen) return;
+    const panel = panelRef.current;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (panel && !panel.contains(previous)) (panel.querySelector<HTMLElement>('[data-dialog-initial-focus]') ?? panel).focus();
+    return () => previous?.focus();
+  }, [isOpen]);
+
+  const handleKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      onClose();
+    }
+    if (event.key !== 'Tab') return;
+    const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]'
+    )).filter(element => element.getClientRects().length > 0);
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (!first || (event.shiftKey ? event.target === first || event.target === event.currentTarget : event.target === last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  };
   if (!isOpen) return null;
 
   const sizeStyles = {
@@ -992,18 +1024,18 @@ export function Modal({ open, isOpen: controlledIsOpen, onClose, title, descript
   };
 
   return (
-    <div className="fixed inset-0 z-[1300] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby={title ? 'modal-title' : undefined} aria-describedby={description ? 'modal-description' : undefined}>
+    <div className="fixed inset-0 z-[1300] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby={title ? titleId : undefined} aria-describedby={description ? descriptionId : undefined}>
       <div
         className="fixed inset-0 bg-black/50 transition-opacity"
         onClick={closeOnOverlayClick ? onClose : undefined}
         aria-hidden="true"
       />
-      <div className={cn('relative w-full bg-white rounded-2xl shadow-xl transform transition-all', sizeStyles[size])}>
+      <div data-ui-dialog ref={panelRef} tabIndex={-1} onKeyDown={handleKeys} className={cn('relative max-h-[calc(100dvh-2rem)] w-full overflow-y-auto rounded-2xl bg-white shadow-xl focus:outline-none', sizeStyles[size])}>
         {(title || showCloseButton) && (
-          <div className="flex items-start justify-between p-6 border-b border-neutral-200">
+          <div data-ui-dialog-header className="flex items-start justify-between p-6 border-b border-neutral-200">
             <div>
-              {title && <h2 id="modal-title" className="text-lg font-bold text-black">{title}</h2>}
-              {description && <p id="modal-description" className="mt-1 text-sm text-black/60">{description}</p>}
+              {title && <h2 id={titleId} className="text-lg font-bold text-black">{title}</h2>}
+              {description && <p id={descriptionId} className="mt-1 text-sm text-black/60">{description}</p>}
             </div>
             {showCloseButton && (
               <button
@@ -1016,7 +1048,7 @@ export function Modal({ open, isOpen: controlledIsOpen, onClose, title, descript
             )}
           </div>
         )}
-        <div className="p-6">{children}</div>
+        <div data-ui-dialog-content className="p-6">{children}</div>
       </div>
     </div>
   );
@@ -1130,7 +1162,7 @@ export function Tabs({ items, activeKey, onChange, variant = 'line', className, 
 
   return (
     <div className={cn('flex flex-col', className)} role="tablist">
-      <div className={cn('flex flex-wrap items-center gap-1', variantStyles[variant])}>
+      <div data-ui-tabs className={cn('flex flex-wrap items-center gap-1', variantStyles[variant])}>
         {items.map((item) => (
           <button
             key={item.key}
@@ -1247,7 +1279,7 @@ export function Container({ children, size = 'lg', className }: ContainerProps) 
   };
 
   return (
-    <div className={cn('mx-auto px-4 sm:px-6 lg:px-8', sizeStyles[size], className)}>
+    <div data-ui-container className={cn('mx-auto px-4 sm:px-6 lg:px-8', sizeStyles[size], className)}>
       {children}
     </div>
   );
@@ -1263,7 +1295,7 @@ export interface PageHeaderProps {
 
 export function PageHeader({ title, description, action, breadcrumb, className }: PageHeaderProps) {
   return (
-    <header className={cn('mb-6', className)}>
+    <header data-ui-page-header className={cn('mb-6', className)}>
       {breadcrumb && breadcrumb.length > 0 && (
         <nav className="flex items-center gap-2 text-xs text-slate-500 mb-3" aria-label="Breadcrumb">
           {breadcrumb.map((item, index) => (
@@ -1283,7 +1315,7 @@ export function PageHeader({ title, description, action, breadcrumb, className }
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">{title}</h1>
           {description && <p className="mt-1 text-sm text-slate-500">{description}</p>}
         </div>
-        {action && <div className="flex-shrink-0">{action}</div>}
+        {action && <div data-ui-header-actions className="flex-shrink-0">{action}</div>}
       </div>
     </header>
   );

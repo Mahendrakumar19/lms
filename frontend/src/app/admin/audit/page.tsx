@@ -188,6 +188,7 @@ export default function AdminAuditPage() {
           {hasMore && (
             <div className="text-center mt-6">
               <button
+                data-ui-button="primary"
                 onClick={loadMore}
                 disabled={loading}
                 className="px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors disabled:opacity-50"

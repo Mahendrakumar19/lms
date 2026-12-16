@@ -1,13 +1,47 @@
 'use client';
 
 import { useParams } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import { Award, CheckCircle2, ShieldCheck, Printer } from 'lucide-react';
 import SiteHeader from '@/components/layout/SiteHeader';
 import SiteFooter from '@/components/layout/SiteFooter';
+import { lmsApi, type Certificate } from '@/services/api';
 
 export default function VerifyCertificatePage() {
   const params = useParams();
-  const certId = typeof params?.id === 'string' ? params.id : 'CERT-VERIFIED';
+  const certId = typeof params?.id === 'string' ? params.id : '';
+  const [certificate, setCertificate] = useState<Certificate | null>();
+  const [error, setError] = useState('');
+  const qr = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    lmsApi.verifyCertificate(certId).then(result => {
+      if (active) setCertificate(result);
+    }).catch(() => {
+      if (active) setError('Certificate verification is temporarily unavailable.');
+    });
+    return () => { active = false; };
+  }, [certId]);
+
+  useEffect(() => {
+    if (!certificate || !qr.current) return;
+    const url = new URL(`/verify/${certificate.id}`, window.location.origin);
+    void QRCode.toCanvas(qr.current, url.toString(), { width: 144 }).catch(() => {});
+  }, [certificate]);
+
+  if (error || certificate?.id !== certId) {
+    return (
+      <div className="min-h-screen flex flex-col bg-slate-50">
+        <SiteHeader />
+        <main className="flex-1 max-w-3xl w-full mx-auto px-6 py-14">
+          <p role="status">{error || (certificate === null ? 'This certificate is unavailable or invalid.' : 'Checking certificate…')}</p>
+        </main>
+        <SiteFooter />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50">
@@ -28,7 +62,7 @@ export default function VerifyCertificatePage() {
             Certificate of Completion
           </h1>
           <p className="text-sm text-slate-600 mb-8">
-            This credential is authentic and issued by NG-LMS Learning &amp; Exam Platform.
+            {certificate.learnerName} completed {certificate.courseTitle}.
           </p>
 
           <div className="bg-slate-50 rounded-2xl border border-slate-200 p-6 text-left space-y-3 mb-8">
@@ -44,9 +78,15 @@ export default function VerifyCertificatePage() {
             </div>
             <div className="flex justify-between text-sm">
               <span className="text-slate-500 font-medium">Issuing Authority</span>
-              <span className="font-semibold text-slate-900">NG-LMS Academic Board</span>
+              <span className="font-semibold text-slate-900">{certificate.organizationName}</span>
+            </div>
+            <div className="flex justify-between text-sm">
+              <span className="text-slate-500 font-medium">Issued</span>
+              <time dateTime={certificate.issuedAt}>{new Date(certificate.issuedAt).toLocaleDateString()}</time>
             </div>
           </div>
+
+          <canvas ref={qr} role="img" aria-label="QR code for this certificate verification page" className="mx-auto mb-5" />
 
           <button
             type="button"

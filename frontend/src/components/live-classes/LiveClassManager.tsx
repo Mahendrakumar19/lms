@@ -176,7 +176,7 @@ export default function LiveClassManager() {
       <PageHeader
         title="Live Classes"
         description="Schedule online classes for your courses. Students register and join from their own Live Classes page."
-        action={<Button size="sm" icon={<Plus className="h-4 w-4" />} disabled={!courses.length} onClick={() => open(emptyForm(courseFilter, user?.id ?? ''))}>Schedule class</Button>}
+        action={<Button size="sm" icon={<Plus className="h-4 w-4" />} disabled={!courses.length} onClick={() => open(emptyForm(courseFilter, isAdmin ? '' : user?.id ?? ''))}>Schedule class</Button>}
       />
 
       {error && <Alert variant="danger" className="mb-4">{error}</Alert>}

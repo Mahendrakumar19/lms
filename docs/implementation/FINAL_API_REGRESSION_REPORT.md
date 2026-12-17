@@ -772,3 +772,31 @@ The main suite was rerun with the same result: 1078 checks, 1076 PASS, 0 FAIL, 2
 | WEB-09 | Page: register for a full class | Message, still not registered | "Live class is at full capacity." | n/a | **PASS** |
 | WEB-10 | Page left open when a class starts | Join button appears without a reload | As expected | n/a | **PASS** |
 | WEB-11 | Page: class ends while open, empty list, phone size | Class leaves the list; message shown; layout fits | Browser was closed before this check | n/a | **NOT RUN** |
+
+## 8. Update 2026-12-17: scheduling live classes
+
+The main suite was rerun: 1078 checks, 1076 PASS, 0 FAIL, 2 NOT RUN. The 52 live-class and exam checks passed again.
+
+| Test ID | Scenario | Expected | Actual | Database assertion | Result |
+|---|---|---|---|---|---|
+| LCS-01 | Teacher saves a draft in their own course | As described | As described | row stored unpublished | **PASS** |
+| LCS-02 | Admin list has drafts, names and counts, own organization only | As described | As described | no listed class belongs to another organization | **PASS** |
+| LCS-03 | Other organization does not see the draft | As described | As described | n/a | **PASS** |
+| LCS-04 | Students and visitors asking for drafts get neither drafts nor links | As described | As described | n/a | **PASS** |
+| LCS-05 | Draft not in the student list | As described | As described | n/a | **PASS** |
+| LCS-06 | Editing one field keeps the rest (class was unpublished, limit reset to 500) | As described | As described | only title and updated_at changed | **PASS** |
+| LCS-07 | Password and description can be cleared | As described | As described | password null, link kept | **PASS** |
+| LCS-08 | End before start refused on create and edit | As described | As described | times unchanged | **PASS** |
+| LCS-09 | Only http and https links accepted | As described | As described | n/a | **PASS** |
+| LCS-10 | Teacher cannot schedule in a colleague's course | As described | As described | n/a | **PASS** |
+| LCS-11 | Teacher cannot edit, delete or see students of a colleague's class | As described | As described | row unchanged | **PASS** |
+| LCS-12 | Colleague's class is not in the teacher's list | As described | As described | n/a | **PASS** |
+| LCS-13 | Teacher of the course manages a class the admin scheduled | As described | As described | title updated | **PASS** |
+| LCS-14 | Teacher set by the admin can manage the class | As described | As described | title updated | **PASS** |
+| LCS-15 | Student cannot create, edit or delete | As described | As described | n/a | **PASS** |
+| LCS-16 | Other organization refused, and its users cannot be set as teacher | As described | As described | row unchanged | **PASS** |
+| LCS-17 | Teacher deletes their own draft | As described | As described | row removed | **PASS** |
+| WEB-12 | Admin page: required fields, past time, create, edit, class past midnight, student list | Errors shown; class saved with the chosen time | As expected | n/a | **PASS** |
+| WEB-13 | Teacher page: opened from the dashboard, only own courses offered, save draft, publish, delete with confirmation | As described | As expected | n/a | **PASS** |
+| WEB-14 | Student sees both published classes; page at 375 px width | Listed; nothing cut off | As expected | n/a | **PASS** |
+| WEB-15 | Student opens the teacher page | Sent to the login page | As expected | n/a | **PASS** |

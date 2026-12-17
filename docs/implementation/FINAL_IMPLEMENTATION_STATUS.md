@@ -56,3 +56,6 @@ The certificate routes are mounted and covered by the local issuance, cross-tena
 - Website: the exam, system check and results pages were repaired, a result page was added, and the admit card page opens the exam. The results page showed made-up sample scores; it now shows real ones.
 - Changed behaviour: an exam can only be started during its shift, and a running exam cannot be marked by an admin.
 - New page `/student/live-classes`, linked in the student menu: register, unregister and join. The upcoming list used to drop a class the moment it started, so it could never be joined; it now stays until the class ends.
+- New pages `/admin/live-classes` and `/faculty/live-classes`: schedule, edit and delete classes, save drafts, see registered students. Admins manage every class of their organization; teachers those of their own courses and those they teach or created.
+- Fixed on the server: editing any field of a class unpublished it and reset its student limit; a class could end before it started; drafts were hidden from staff as well. Teachers can no longer schedule classes in a colleague's course.
+- Open: teachers cannot use "Upload New Course" or "Manage Content" on their dashboard, because both lead to admin-only addresses, and no page sets the teacher of a course.

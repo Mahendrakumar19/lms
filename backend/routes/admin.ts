@@ -42,9 +42,28 @@ router.get('/website/public', async (_req: Request, res: Response) => {
   }
 });
 
+// Simple per-IP rate limiter for public error ingestion (max 30 req / min)
+const errorReportHits = new Map<string, { count: number; resetAt: number }>();
+function limitErrorReports(req: Request, res: Response, next: NextFunction): void {
+  const key = req.ip || 'unknown';
+  const now = Date.now();
+  const entry = errorReportHits.get(key);
+  if (!entry || now > entry.resetAt) {
+    errorReportHits.set(key, { count: 1, resetAt: now + 60_000 });
+    next();
+    return;
+  }
+  if (entry.count >= 30) {
+    res.status(429).json({ success: false, error: 'Too many error reports, try again later' });
+    return;
+  }
+  entry.count += 1;
+  next();
+}
+
 // PUBLIC: error reporting endpoint (frontend/proctor clients report errors without a token)
 // POST /api/admin/errors
-router.post('/errors', async (req: Request, res: Response) => {
+router.post('/errors', limitErrorReports, async (req: Request, res: Response) => {
   try {
     const schema = z.object({
       level: z.enum(['debug', 'info', 'warn', 'error', 'fatal']).optional(),

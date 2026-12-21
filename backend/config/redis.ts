@@ -54,8 +54,18 @@ redis.on('reconnecting', () => {
   console.log('[Redis] Reconnecting...');
 });
 
+const isRedisConfigured = Boolean(
+  process.env.REDIS_URL ||
+  (process.env.REDIS_HOST && !['localhost', '127.0.0.1'].includes(process.env.REDIS_HOST)) ||
+  process.env.NODE_ENV !== 'production'
+);
+
 // Initialize connection
 export async function initRedis(): Promise<void> {
+  if (!isRedisConfigured) {
+    console.warn('[Redis] Disabled (no REDIS_URL or external REDIS_HOST configured)');
+    return;
+  }
   try {
     await redis.connect();
     console.log('[Redis] Initialized successfully');
@@ -142,6 +152,14 @@ export async function checkRateLimit(
   windowMs: number,
   prefix = 'ratelimit:'
 ): Promise<RateLimitResult> {
+  if (redis.status !== 'ready') {
+    return {
+      allowed: true,
+      remaining: limit,
+      resetTime: Date.now() + windowMs,
+      total: 0,
+    };
+  }
   const fullKey = `${prefix}${key}`;
   const windowSec = Math.ceil(windowMs / 1000);
 

@@ -536,8 +536,27 @@ router.post('/lessons/:lessonId/live-status', authenticate, requireAdmin, inOrg(
   }
 });
 
+// RTMP webhook secret guard
+function verifyStreamWebhook(req: Request, res: Response): boolean {
+  const secret = process.env.SRS_WEBHOOK_SECRET;
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      res.status(503).json({ success: false, error: 'Stream webhook secret not configured' });
+      return false;
+    }
+    return true;
+  }
+  const provided = req.headers['x-srs-secret'] || req.query.secret;
+  if (typeof provided !== 'string' || provided !== secret) {
+    res.status(403).json({ success: false, error: 'Invalid stream webhook secret' });
+    return false;
+  }
+  return true;
+}
+
 // POST /api/lms/streaming/on-publish (RTMP webhook)
 router.post('/streaming/on-publish', async (req: Request, res: Response) => {
+  if (!verifyStreamWebhook(req, res)) return;
   try {
     const streamKey = req.body?.name || req.body?.streamKey;
     if (!streamKey) {
@@ -552,6 +571,7 @@ router.post('/streaming/on-publish', async (req: Request, res: Response) => {
 
 // POST /api/lms/streaming/on-unpublish (RTMP webhook)
 router.post('/streaming/on-unpublish', async (req: Request, res: Response) => {
+  if (!verifyStreamWebhook(req, res)) return;
   try {
     const streamKey = req.body?.name || req.body?.streamKey;
     res.json({ success: true, streamKey, status: 'ended' });

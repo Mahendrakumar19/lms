@@ -111,7 +111,45 @@ export async function sendOTPEmail(
   const subject = `[${appName}] ${purposeSubjects[purpose] || 'OTP'}`;
   const html = otpEmailHTML(otp, purpose, recipientName);
 
+async function sendViaBrevo(
+  toEmail: string,
+  subject: string,
+  htmlContent: string
+): Promise<void> {
+  const apiKey = process.env.BREVO_API_KEY?.trim();
+  if (!apiKey) throw new Error('BREVO_API_KEY is not configured');
+
+  const senderEmail = process.env.BREVO_SENDER_EMAIL?.trim() || process.env.ZOHO_EMAIL?.trim() || 'info@twelveedu.com';
+  const senderName = process.env.BREVO_SENDER_NAME?.trim() || process.env.APP_NAME || 'NG-LMS';
+
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'api-key': apiKey,
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    },
+    body: JSON.stringify({
+      sender: { name: senderName, email: senderEmail },
+      to: [{ email: toEmail }],
+      subject,
+      htmlContent,
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Brevo API error (${res.status}): ${errText}`);
+  }
+}
+
   try {
+    if (process.env.BREVO_API_KEY?.trim()) {
+      await sendViaBrevo(recipientEmail, subject, html);
+      console.log(`[Email] OTP email sent via Brevo to ${recipientEmail} for ${purpose}`);
+      return;
+    }
+
     const transporter = getTransporter();
     const { name: fromName, email: fromEmail } = getFromDetails();
     await transporter.sendMail({
@@ -120,7 +158,7 @@ export async function sendOTPEmail(
       subject,
       html,
     });
-    console.log(`[Email] OTP email sent to ${recipientEmail} for ${purpose}`);
+    console.log(`[Email] OTP email sent via Zoho to ${recipientEmail} for ${purpose}`);
   } catch (err: any) {
     console.warn(`[Email] Failed sending OTP email:`, err?.message || err);
     throw err;
@@ -128,6 +166,12 @@ export async function sendOTPEmail(
 }
 
 export async function verifyEmailConnection(): Promise<void> {
+  if (process.env.BREVO_API_KEY?.trim()) {
+    const sender = process.env.BREVO_SENDER_EMAIL?.trim() || process.env.ZOHO_EMAIL?.trim() || 'info@twelveedu.com';
+    console.log(`[Email] ✅ Brevo API configured (sender: ${sender}) – ready to send emails`);
+    return;
+  }
+
   const { emailSet, passSet } = validateEmailEnv();
   console.log(`[Email] ZOHO_EMAIL: ${emailSet ? 'SET' : 'MISSING'}, ZOHO_PASSWORD: ${passSet ? 'SET' : 'MISSING'}`);
 

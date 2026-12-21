@@ -10,6 +10,7 @@ type Tab = 'status' | 'keys' | 'webhooks';
 export default function AdminIntegrationsPage() {
   const [tab, setTab] = useState<Tab>('status');
   const [statusData, setStatusData] = useState<any>(null);
+  const [emailUsage, setEmailUsage] = useState<any>(null);
   const [apiKeys, setApiKeys] = useState<any[]>([]);
   const [webhooks, setWebhooks] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -45,6 +46,7 @@ export default function AdminIntegrationsPage() {
       setStatusData(s.data);
       setApiKeys(k.data || []);
       setWebhooks(w.data || []);
+      void integrationsApi.getEmailUsage().then(res => setEmailUsage(res.data)).catch(() => setEmailUsage(null));
     } catch (err: any) {
       setError(err?.message || 'Could not load integrations hub.');
     } finally {
@@ -150,6 +152,21 @@ export default function AdminIntegrationsPage() {
               </div>
             ))}
           </div>
+
+          {emailUsage?.today && (
+            <div className="admin-panel flex flex-wrap items-center justify-between gap-4 border bg-blue-50/50 p-4">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Daily Email Quota (Brevo)</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums text-slate-900">
+                  {emailUsage.today.sent} <span className="text-sm font-normal text-slate-500">/ {emailUsage.today.limit} sent today</span>
+                </p>
+              </div>
+              <div className="flex gap-4 text-xs text-slate-600">
+                <span>Remaining: <strong className="text-emerald-700">{emailUsage.today.remaining}</strong></span>
+                <span>Failed: <strong className="text-red-600">{emailUsage.today.failed}</strong></span>
+              </div>
+            </div>
+          )}
 
           <div className="grid gap-4 md:grid-cols-2">
             <div className="admin-panel space-y-3 border p-4">

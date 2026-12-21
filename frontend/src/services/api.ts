@@ -370,7 +370,10 @@ export const examBuilderApi = {
     marks: number;
     negativeMarks: number;
     explanation?: string;
+    imageUrl?: string | null;
   }) => fetchWithAuth('/exams/builder/question-bank', { method: 'POST', body: JSON.stringify(data) }),
+  generateFromText: (data: { text: string; topic: string; difficulty: 'easy' | 'medium' | 'hard'; count: number; saveToBank?: boolean }) =>
+    fetchWithAuth('/exams/builder/generate-from-text', { method: 'POST', body: JSON.stringify(data) }),
   deleteBankQuestion: (id: string) =>
     fetchWithAuth(`/exams/builder/question-bank/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   populateQuizFromBank: (data: { quizId: string; count: number; topic?: string; difficulty?: 'easy' | 'medium' | 'hard' }) =>
@@ -412,4 +415,20 @@ export const integrationsApi = {
     fetchWithAuth(`/integrations/webhooks/${encodeURIComponent(id)}/test`, { method: 'POST' }),
   getDeliveries: (id: string) =>
     fetchWithAuth(`/integrations/webhooks/${encodeURIComponent(id)}/deliveries`),
+  getEmailUsage: () => fetchWithAuth('/admin/email-usage'),
+};
+
+export const uploadsApi = {
+  uploadFile: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return fetchWithAuth('/uploads', { method: 'POST', body: fd });
+  },
+};
+
+export const dripApi = {
+  getCourseRules: (courseId: string) => fetchWithAuth(`/lms/drip/courses/${encodeURIComponent(courseId)}/rules`),
+  updateLessonRule: (lessonId: string, data: { unlockAt?: string | null; prerequisiteLessonId?: string | null; dripDaysAfterEnroll?: number }) =>
+    fetchWithAuth(`/lms/drip/lessons/${encodeURIComponent(lessonId)}`, { method: 'PUT', body: JSON.stringify(data) }),
+  getMyCourseAccess: (courseId: string) => fetchWithAuth(`/lms/drip/courses/${encodeURIComponent(courseId)}/access`),
 };

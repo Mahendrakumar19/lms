@@ -4,7 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { motion, useReducedMotion } from 'motion/react';
 import { ArrowUpRight, CalendarClock, ClipboardList, Copy, Database, Download, FileUp, Plus, RefreshCw, Search, SlidersHorizontal, Trash2, Users } from 'lucide-react';
-import { adminApi, examBuilderApi, lmsApi } from '@/services/api';
+import { adminApi, examBuilderApi, lmsApi, uploadsApi } from '@/services/api';
 import { Alert, Badge, Button, Input, Modal, Select, Textarea } from '@/components/ui/design-system';
 
 type Exam = { id: string; title: string; type: string; duration?: string; isPublished: boolean };
@@ -83,8 +83,10 @@ export default function AdminExamsPage() {
     correctAnswerIndex: 0,
     marks: 1,
     negativeMarks: 0,
+    imageUrl: '',
   });
   const [populateCount, setPopulateCount] = useState(10);
+  const [aiNotes, setAiNotes] = useState('');
 
   const filtered = exams.filter(exam =>
     exam.title.toLowerCase().includes(search.trim().toLowerCase()) &&
@@ -463,8 +465,9 @@ export default function AdminExamsPage() {
                 correctAnswerIndex: Math.min(bankForm.correctAnswerIndex, options.length - 1),
                 marks: bankForm.marks,
                 negativeMarks: bankForm.negativeMarks,
+                imageUrl: bankForm.imageUrl.trim() || null,
               });
-              setBankForm({ ...bankForm, questionText: '', optA: '', optB: '', optC: '', optD: '' });
+              setBankForm({ ...bankForm, questionText: '', optA: '', optB: '', optC: '', optD: '', imageUrl: '' });
               await loadBank();
             });
           }}>
@@ -483,9 +486,33 @@ export default function AdminExamsPage() {
             </div>
             <div className="flex flex-wrap items-end gap-2">
               <Select label="Correct option" options={[{ value: '0', label: 'Option A' }, { value: '1', label: 'Option B' }, { value: '2', label: 'Option C' }, { value: '3', label: 'Option D' }]} value={String(bankForm.correctAnswerIndex)} onChange={e => setBankForm({ ...bankForm, correctAnswerIndex: Number(e.target.value) })} />
+              <label className="text-xs text-slate-600">
+                <span className="mb-1 block font-medium">Question image (B2/S3)</span>
+                <input type="file" accept="image/*" className="text-xs" onChange={e => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  void runAction(async () => {
+                    const res = await uploadsApi.uploadFile(f);
+                    setBankForm(prev => ({ ...prev, imageUrl: res.data.url }));
+                    setNotice('Image uploaded to cloud storage.');
+                  });
+                }} />
+              </label>
               <Button variant="primary" size="sm" type="submit" disabled={busy}>Add question</Button>
             </div>
+            {bankForm.imageUrl && <p className="text-[11px] text-emerald-700">Attached image ready.</p>}
           </form>
+
+          <div className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3">
+            <p className="text-xs font-semibold uppercase tracking-wide text-indigo-800">AI / Smart Auto-Quiz Generator</p>
+            <Textarea label="Paste study notes or paragraph" rows={3} value={aiNotes} onChange={e => setAiNotes(e.target.value)} placeholder="Paste chapter notes here to auto-generate MCQs into the bank..." />
+            <Button type="button" variant="outline" size="sm" disabled={busy || aiNotes.trim().length < 20} onClick={() => void runAction(async () => {
+              const res = await examBuilderApi.generateFromText({ text: aiNotes.trim(), topic: bankForm.topic || 'General', difficulty: bankForm.difficulty, count: 5, saveToBank: true });
+              setAiNotes('');
+              setNotice(`Generated ${res.data.count} questions (${res.data.provider}) and saved to bank.`);
+              await loadBank();
+            })}>Generate 5 MCQs into bank</Button>
+          </div>
 
           {operations && operations.quizzes.length > 0 && <div className="flex flex-wrap items-end gap-2 rounded-xl bg-blue-50 p-3">
             <Select label="Auto-fill quiz" options={operations.quizzes.map(q => ({ value: q.id, label: q.title }))} value={quizId} onChange={e => setQuizId(e.target.value)} />

@@ -345,4 +345,102 @@ router.post('/modules/:courseId/clone', inOrg('course', 'params.courseId'), asyn
   }
 });
 
+// POST /api/exams/builder/generate-from-text
+// Smart Auto-Quiz Generator: uses Gemini API if GEMINI_API_KEY is set, otherwise extracts structured MCQs from text
+router.post('/generate-from-text', async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureBuilderSchema();
+    const schema = z.object({
+      text: z.string().trim().min(20).max(20000),
+      topic: z.string().trim().min(1).max(120).default('General'),
+      difficulty: z.enum(['easy', 'medium', 'hard']).default('medium'),
+      count: z.number().int().min(1).max(25).default(5),
+      saveToBank: z.boolean().optional().default(true),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: parsed.error.issues[0].message });
+      return;
+    }
+
+    const { text, topic, difficulty, count, saveToBank } = parsed.data;
+    const orgId = orgOf(req);
+    let generated: { questionText: string; options: string[]; correctAnswerIndex: number; explanation: string }[] = [];
+    let provider = 'gemini';
+
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+    if (geminiKey) {
+      const prompt = `Generate exactly ${count} ${difficulty} multiple-choice questions on topic "${topic}" from the following study material. Return ONLY a valid JSON array where each element has: {"questionText":"...","options":["...","...","...","..."],"correctAnswerIndex":0,"explanation":"..."}.\n\nMaterial:\n${text}`;
+      const apiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+        }
+      );
+      if (apiRes.ok) {
+        const json: any = await apiRes.json();
+        const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const cleaned = raw.replace(/```json|```/g, '').trim();
+        const arr = JSON.parse(cleaned);
+        if (Array.isArray(arr)) {
+          generated = arr
+            .filter((q: any) => q?.questionText && Array.isArray(q?.options) && q.options.length >= 2)
+            .slice(0, count)
+            .map((q: any) => ({
+              questionText: String(q.questionText),
+              options: q.options.map((o: any) => String(o)).slice(0, 6),
+              correctAnswerIndex: Number.isInteger(q.correctAnswerIndex) ? Math.min(Math.max(q.correctAnswerIndex, 0), q.options.length - 1) : 0,
+              explanation: String(q.explanation || ''),
+            }));
+        }
+      }
+    }
+
+    if (generated.length === 0) {
+      provider = 'rule-based';
+      const sentences = text
+        .split(/[.!?]\s+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 25 && s.length <= 220);
+      for (const s of sentences.slice(0, count)) {
+        const words = s.split(/\s+/).filter((w) => w.length >= 5 && /^[a-zA-Z]+$/.test(w));
+        if (words.length === 0) continue;
+        const answer = words[Math.floor(words.length / 2)];
+        const blanked = s.replace(answer, '______');
+        const options = [answer, 'None of the above', 'Not specified', 'All of the above'];
+        generated.push({
+          questionText: `Fill in the blank: ${blanked}`,
+          options,
+          correctAnswerIndex: 0,
+          explanation: `Original statement: ${s}`,
+        });
+      }
+    }
+
+    if (generated.length === 0) {
+      res.status(400).json({ success: false, error: 'Could not generate questions from the provided text.' });
+      return;
+    }
+
+    const savedIds: string[] = [];
+    if (saveToBank) {
+      for (const q of generated) {
+        const id = uuidv4();
+        await execute(
+          `INSERT INTO question_bank (id, organization_id, topic, difficulty, question_text, options, correct_answer, marks, negative_marks, explanation, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 1, 0, $8, $9)`,
+          [id, orgId, topic, difficulty, q.questionText, JSON.stringify(q.options), q.options[q.correctAnswerIndex], q.explanation, req.user!.userId]
+        );
+        savedIds.push(id);
+      }
+    }
+
+    res.status(201).json({ success: true, data: { provider, count: generated.length, savedIds, questions: generated } });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message || 'Auto-quiz generation failed.' });
+  }
+});
+
 export default router;

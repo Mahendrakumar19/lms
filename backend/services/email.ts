@@ -31,59 +31,92 @@ function getFromDetails() {
 }
 
 function otpEmailHTML(otp: string, purpose: string, recipientName?: string): string {
-  const purposeLabels: Record<string, { heading: string; action: string; color: string }> = {
-    verify:   { heading: 'Verify Your Email',          action: 'Email Verification',  color: '#10B981' },
-    login:    { heading: 'Your Login OTP',              action: 'Login',               color: '#1E3A8A' },
-    reset:    { heading: 'Password Reset OTP',          action: 'Password Reset',      color: '#F59E0B' },
-    register: { heading: 'Welcome – Verify Your Email', action: 'Registration',        color: '#8B5CF6' },
+  const purposeLabels: Record<string, { heading: string; action: string; accent: string; bgTint: string; badge: string }> = {
+    verify:   { heading: 'Verify your email address', action: 'email verification', accent: '#10B981', bgTint: '#ECFDF5', badge: 'EMAIL VERIFICATION' },
+    login:    { heading: 'Sign in verification code', action: 'login',              accent: '#2563EB', bgTint: '#EFF6FF', badge: 'SECURE SIGN IN' },
+    reset:    { heading: 'Reset your password',       action: 'password reset',     accent: '#F59E0B', bgTint: '#FFFBEB', badge: 'PASSWORD RESET' },
+    register: { heading: 'Welcome to the platform',   action: 'account registration', accent: '#4F46E5', bgTint: '#EEF2FF', badge: 'NEW ACCOUNT' },
   };
-  const { heading, action, color } = purposeLabels[purpose] || purposeLabels.verify;
-  const appName = process.env.APP_NAME || 'Twelve Edu';
+  const { heading, action, accent, bgTint, badge } = purposeLabels[purpose] || purposeLabels.verify;
+  const appName = process.env.BREVO_SENDER_NAME?.trim() || process.env.APP_NAME?.trim() || 'NG-LMS';
+  const year = new Date().getFullYear();
+
+  const digitCells = otp
+    .split('')
+    .map(
+      (d) => `<td style="padding:0 4px;">
+        <div style="width:44px;height:54px;line-height:54px;text-align:center;font-size:26px;font-weight:800;color:#0F172A;background:#F8FAFC;border:1.5px solid #CBD5E1;border-bottom:3px solid ${accent};border-radius:10px;font-family:'SFMono-Regular',Consolas,'Courier New',monospace;">${d}</div>
+      </td>`
+    )
+    .join('');
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>${heading} – ${appName}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${heading} - ${appName}</title>
 </head>
-<body style="margin:0;padding:0;font-family:'Inter',Arial,sans-serif;background:#F8FAFC;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background:#F8FAFC;padding:40px 0;">
+<body style="margin:0;padding:0;background:#0B1120;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;-webkit-font-smoothing:antialiased;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:linear-gradient(180deg,#0B1120 0%,#0F172A 100%);padding:40px 16px;">
     <tr>
       <td align="center">
-        <table width="560" cellpadding="0" cellspacing="0" style="background:#FFFFFF;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.08);">
+        <!-- Main Card -->
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:540px;background:#FFFFFF;border-radius:20px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,0.45);">
+          <!-- Top Gradient Accent Bar -->
           <tr>
-            <td style="background:linear-gradient(135deg,#0F172A 0%,#1E3A8A 100%);padding:28px 40px;text-align:center;">
-              <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:3px;text-transform:uppercase;color:#F59E0B;">${appName}</p>
-              <h1 style="margin:8px 0 0;font-size:20px;font-weight:800;color:#FFFFFF;">${heading}</h1>
+            <td style="height:4px;background:linear-gradient(90deg,#2563EB 0%,#4F46E5 50%,#06B6D4 100%);font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+          <!-- Brand Header -->
+          <tr>
+            <td style="background:linear-gradient(135deg,#0F172A 0%,#1E293B 100%);padding:30px 36px;text-align:center;">
+              <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 auto 14px;">
+                <tr>
+                  <td style="background:linear-gradient(135deg,#2563EB,#4F46E5);color:#FFFFFF;font-size:15px;font-weight:900;letter-spacing:0.5px;width:36px;height:36px;line-height:36px;text-align:center;border-radius:10px;">NG</td>
+                  <td style="padding-left:10px;font-size:18px;font-weight:800;letter-spacing:-0.3px;color:#FFFFFF;">${appName}</td>
+                </tr>
+              </table>
+              <span style="display:inline-block;padding:4px 12px;border-radius:999px;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.18);font-size:10px;font-weight:700;letter-spacing:1.6px;color:#93C5FD;">${badge}</span>
+              <h1 style="margin:14px 0 0;font-size:22px;font-weight:800;letter-spacing:-0.4px;color:#FFFFFF;">${heading}</h1>
             </td>
           </tr>
+          <!-- Body -->
           <tr>
-            <td style="padding:36px 40px;">
-              <p style="margin:0 0 8px;font-size:14px;color:#475569;">
-                ${recipientName ? `Hi <strong>${recipientName}</strong>,` : 'Hello,'}
+            <td style="padding:36px 36px 28px;">
+              <p style="margin:0 0 10px;font-size:15px;color:#0F172A;font-weight:600;">
+                ${recipientName ? `Hi ${recipientName},` : 'Hello,'}
               </p>
-              <p style="margin:0 0 28px;font-size:14px;color:#64748B;line-height:1.6;">
-                Your <strong>${action}</strong> OTP is:
+              <p style="margin:0 0 28px;font-size:14px;color:#475569;line-height:1.65;">
+                Use the one-time verification code below to complete your <strong>${action}</strong>. For your security, this code expires in <strong>10 minutes</strong>.
               </p>
-              <div style="text-align:center;margin:0 0 28px;">
-                <div style="display:inline-block;background:#F8FAFC;border:2px dashed ${color};border-radius:12px;padding:18px 40px;">
-                  <span style="font-size:38px;font-weight:900;letter-spacing:10px;color:${color};font-family:'Courier New',monospace;">${otp}</span>
-                </div>
-              </div>
-              <p style="margin:0 0 8px;font-size:13px;color:#94A3B8;text-align:center;">
-                ⏱ This OTP is valid for <strong>10 minutes</strong>. Do not share it with anyone.
-              </p>
-              <hr style="border:none;border-top:1px solid #E2E8F0;margin:28px 0;" />
-              <p style="margin:0;font-size:12px;color:#94A3B8;text-align:center;line-height:1.6;">
-                If you didn't request this OTP, please ignore this email.
+
+              <!-- OTP Digit Boxes -->
+              <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 auto 28px;">
+                <tr>
+                  ${digitCells}
+                </tr>
+              </table>
+
+              <!-- Security Notice -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${bgTint};border:1px solid ${accent}33;border-radius:12px;">
+                <tr>
+                  <td style="padding:14px 18px;font-size:12.5px;color:#334155;line-height:1.55;">
+                    <strong style="color:${accent};">Security tip:</strong> Never share this code with anyone. ${appName} support will never ask for your OTP over phone or email.
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:24px 0 0;font-size:12px;color:#94A3B8;text-align:center;line-height:1.6;">
+                Didn&apos;t request this code? You can safely ignore this email &mdash; your account remains secure.
               </p>
             </td>
           </tr>
+          <!-- Footer -->
           <tr>
-            <td style="background:#F8FAFC;padding:20px 40px;text-align:center;border-top:1px solid #E2E8F0;">
+            <td style="background:#F8FAFC;padding:20px 36px;text-align:center;border-top:1px solid #E2E8F0;">
+              <p style="margin:0 0 4px;font-size:11px;font-weight:700;letter-spacing:1.4px;color:#64748B;text-transform:uppercase;">LEARN &bull; CERTIFY &bull; GROW</p>
               <p style="margin:0;font-size:11px;color:#94A3B8;">
-                &copy; ${new Date().getFullYear()} ${appName} &middot; All rights reserved
+                &copy; ${year} ${appName} &middot; Automated security message
               </p>
             </td>
           </tr>

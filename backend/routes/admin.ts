@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import { getEmailUsageStats } from '../services/email';
 import { z } from 'zod';
 import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
@@ -1849,6 +1850,16 @@ router.get('/courses/stats', async (req: AuthRequest, res: Response) => {
         enrollments: stats?.totalEnrollments || 0
       }
     });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/admin/email-usage - Daily email delivery count & Brevo quota tracking (platform-wide)
+router.get('/email-usage', requireSuperAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    const stats = await getEmailUsageStats();
+    res.json({ success: true, data: stats });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

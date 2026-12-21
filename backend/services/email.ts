@@ -1,5 +1,89 @@
 import nodemailer from 'nodemailer';
 import { validateEmailEnv } from '../bootstrap';
+import { execute, query } from '../config/database';
+
+let emailLogsTableReady = false;
+async function ensureEmailLogsTable(): Promise<void> {
+  if (emailLogsTableReady) return;
+  await execute(`
+    CREATE TABLE IF NOT EXISTS email_logs (
+      id SERIAL PRIMARY KEY,
+      recipient VARCHAR(255) NOT NULL,
+      purpose VARCHAR(50),
+      provider VARCHAR(30) NOT NULL,
+      status VARCHAR(20) NOT NULL,
+      error_message TEXT,
+      created_at TIMESTAMP DEFAULT NOW()
+    )
+  `);
+  await execute(`CREATE INDEX IF NOT EXISTS idx_email_logs_created_at ON email_logs (created_at)`);
+  emailLogsTableReady = true;
+}
+
+async function logEmailEvent(
+  recipient: string,
+  purpose: string,
+  provider: 'brevo' | 'zoho',
+  status: 'sent' | 'failed',
+  errorMessage?: string
+): Promise<void> {
+  try {
+    await ensureEmailLogsTable();
+    await execute(
+      `INSERT INTO email_logs (recipient, purpose, provider, status, error_message) VALUES ($1, $2, $3, $4, $5)`,
+      [recipient, purpose, provider, status, errorMessage ? errorMessage.slice(0, 500) : null]
+    );
+  } catch (err: any) {
+    console.warn('[Email] Failed to record email log:', err?.message || err);
+  }
+}
+
+export async function getEmailUsageStats(dailyLimit = Number(process.env.BREVO_DAILY_LIMIT || 300)) {
+  await ensureEmailLogsTable();
+  const [todayRows, dailyRows, recentRows] = await Promise.all([
+    query<{ sent: string; failed: string }>(
+      `SELECT
+         COUNT(*) FILTER (WHERE status = 'sent')::text AS sent,
+         COUNT(*) FILTER (WHERE status = 'failed')::text AS failed
+       FROM email_logs
+       WHERE created_at >= CURRENT_DATE`
+    ),
+    query<{ date: string; sent: string; failed: string }>(
+      `SELECT
+         TO_CHAR(created_at::date, 'YYYY-MM-DD') AS date,
+         COUNT(*) FILTER (WHERE status = 'sent')::text AS sent,
+         COUNT(*) FILTER (WHERE status = 'failed')::text AS failed
+       FROM email_logs
+       WHERE created_at >= CURRENT_DATE - INTERVAL '6 days'
+       GROUP BY created_at::date
+       ORDER BY created_at::date DESC`
+    ),
+    query(
+      `SELECT id, recipient, purpose, provider, status, error_message AS "errorMessage", created_at AS "createdAt"
+       FROM email_logs
+       ORDER BY created_at DESC
+       LIMIT 20`
+    ),
+  ]);
+
+  const sentToday = Number(todayRows[0]?.sent || 0);
+  const failedToday = Number(todayRows[0]?.failed || 0);
+
+  return {
+    today: {
+      sent: sentToday,
+      failed: failedToday,
+      limit: dailyLimit,
+      remaining: Math.max(0, dailyLimit - sentToday),
+    },
+    last7Days: dailyRows.map((r) => ({
+      date: r.date,
+      sent: Number(r.sent),
+      failed: Number(r.failed),
+    })),
+    recent: recentRows,
+  };
+}
 
 function getTransporter() {
   const email = process.env.ZOHO_EMAIL?.trim();
@@ -179,6 +263,7 @@ async function sendViaBrevo(
   try {
     if (process.env.BREVO_API_KEY?.trim()) {
       await sendViaBrevo(recipientEmail, subject, html);
+      await logEmailEvent(recipientEmail, purpose, 'brevo', 'sent');
       console.log(`[Email] OTP email sent via Brevo to ${recipientEmail} for ${purpose}`);
       return;
     }
@@ -191,8 +276,11 @@ async function sendViaBrevo(
       subject,
       html,
     });
+    await logEmailEvent(recipientEmail, purpose, 'zoho', 'sent');
     console.log(`[Email] OTP email sent via Zoho to ${recipientEmail} for ${purpose}`);
   } catch (err: any) {
+    const provider = process.env.BREVO_API_KEY?.trim() ? 'brevo' : 'zoho';
+    await logEmailEvent(recipientEmail, purpose, provider, 'failed', err?.message || String(err));
     console.warn(`[Email] Failed sending OTP email:`, err?.message || err);
     throw err;
   }

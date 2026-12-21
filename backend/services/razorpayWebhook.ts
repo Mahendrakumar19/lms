@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { lmsDB } from '../dbPostgres';
+import { dispatchOrgWebhook } from '../routes/integrations';
 
 /** Constant-time comparison of a hex HMAC-SHA256 signature. An empty secret never verifies. */
 export function verifyHmacSignature(payload: Buffer | string, signature: unknown, secret: string | undefined): boolean {
@@ -57,5 +58,14 @@ export async function processVerifiedWebhookEvent(event: any): Promise<WebhookRe
     paymentId: payment.id,
     expect: { amount: Number(payment.amount), currency: payment.currency },
   });
+  if (result.ok) {
+    const orgId = (result as any).payment?.organization_id || 'default-org';
+    void dispatchOrgWebhook(orgId, 'payment.captured', {
+      orderId: payment.order_id,
+      paymentId: payment.id,
+      amount: Number(payment.amount),
+      currency: payment.currency,
+    });
+  }
   return result.ok ? { processed: true } : { processed: false, reason: result.reason };
 }

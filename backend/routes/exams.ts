@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { dispatchOrgWebhook } from './integrations';
 import multer from 'multer';
 import { z } from 'zod';
 import { authenticate, AuthRequest } from '../middleware/auth';
@@ -350,6 +351,17 @@ router.post('/modules/:courseId/quiz/:quizId/submit', authenticate, examRateLimi
 
     // Save attempt using PostgreSQL
     const savedAttempt = await lmsDB.createQuizAttempt(attempt);
+
+    void dispatchOrgWebhook(orgOf(req), 'exam.submitted', {
+      attemptId: savedAttempt?.id,
+      userId: req.user?.userId,
+      courseId: attempt.courseId,
+      quizId: attempt.quizId,
+      score,
+      totalMarks,
+      percentage,
+      passed,
+    });
 
     res.json({
       success: true,

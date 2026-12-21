@@ -23,6 +23,7 @@ async function ensureBuilderSchema(): Promise<void> {
       marks NUMERIC(6,2) NOT NULL DEFAULT 1,
       negative_marks NUMERIC(6,2) NOT NULL DEFAULT 0,
       explanation TEXT DEFAULT '',
+      image_url TEXT,
       created_by VARCHAR(64),
       created_at TIMESTAMP DEFAULT NOW(),
       updated_at TIMESTAMP DEFAULT NOW()
@@ -30,7 +31,8 @@ async function ensureBuilderSchema(): Promise<void> {
   `);
   await execute(`CREATE INDEX IF NOT EXISTS idx_qbank_org_topic_diff ON question_bank (organization_id, topic, difficulty)`);
 
-  // Ensure dynamic blueprint columns exist on quizzes
+  await execute(`ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS image_url TEXT`);
+  await execute(`ALTER TABLE questions ADD COLUMN IF NOT EXISTS image_url TEXT`);
   await execute(`ALTER TABLE quizzes ADD COLUMN IF NOT EXISTS time_limit_minutes INT DEFAULT 60`);
   await execute(`ALTER TABLE quizzes ADD COLUMN IF NOT EXISTS passing_score NUMERIC(5,2) DEFAULT 40`);
   await execute(`ALTER TABLE quizzes ADD COLUMN IF NOT EXISTS max_attempts INT DEFAULT 1`);
@@ -149,7 +151,7 @@ router.get('/question-bank', async (req: AuthRequest, res: Response) => {
     const rows = await query(
       `SELECT id, topic, difficulty, question_text AS "questionText", options,
               correct_answer AS "correctAnswer", marks, negative_marks AS "negativeMarks",
-              explanation, created_at AS "createdAt"
+              explanation, image_url AS "imageUrl", created_at AS "createdAt"
        FROM question_bank
        WHERE ${clauses.join(' AND ')}
        ORDER BY created_at DESC
@@ -171,6 +173,7 @@ const BankQuestionSchema = z.object({
   marks: z.number().min(0.25).max(100).default(1),
   negativeMarks: z.number().min(0).max(50).default(0),
   explanation: z.string().max(2000).optional().default(''),
+  imageUrl: z.string().url().max(1000).optional().nullable(),
 });
 
 // POST /api/exams/builder/question-bank
@@ -191,13 +194,13 @@ router.post('/question-bank', async (req: AuthRequest, res: Response) => {
     const orgId = orgOf(req);
     const correctAnswer = d.options[d.correctAnswerIndex];
     await execute(
-      `INSERT INTO question_bank (id, organization_id, topic, difficulty, question_text, options, correct_answer, marks, negative_marks, explanation, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11)`,
-      [id, orgId, d.topic, d.difficulty, d.questionText, JSON.stringify(d.options), correctAnswer, d.marks, d.negativeMarks, d.explanation || '', req.user!.userId]
+      `INSERT INTO question_bank (id, organization_id, topic, difficulty, question_text, options, correct_answer, marks, negative_marks, explanation, image_url, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12)`,
+      [id, orgId, d.topic, d.difficulty, d.questionText, JSON.stringify(d.options), correctAnswer, d.marks, d.negativeMarks, d.explanation || '', d.imageUrl || null, req.user!.userId]
     );
     res.status(201).json({
       success: true,
-      data: { id, topic: d.topic, difficulty: d.difficulty, questionText: d.questionText, options: d.options, correctAnswer, marks: d.marks, negativeMarks: d.negativeMarks, explanation: d.explanation || '' },
+      data: { id, topic: d.topic, difficulty: d.difficulty, questionText: d.questionText, options: d.options, correctAnswer, marks: d.marks, negativeMarks: d.negativeMarks, explanation: d.explanation || '', imageUrl: d.imageUrl || null },
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -250,7 +253,7 @@ router.post('/question-bank/populate-quiz', inOrg('quiz', 'body.quizId'), async 
     }
     params.push(count);
     const picked = await query(
-      `SELECT question_text, options, correct_answer, marks, negative_marks, explanation
+      `SELECT question_text, options, correct_answer, marks, negative_marks, explanation, image_url
        FROM question_bank
        WHERE ${clauses.join(' AND ')}
        ORDER BY RANDOM()
@@ -268,9 +271,9 @@ router.post('/question-bank/populate-quiz', inOrg('quiz', 'body.quizId'), async 
     for (const q of picked as any[]) {
       orderIdx += 1;
       await execute(
-        `INSERT INTO questions (id, quiz_id, question_text, options, correct_answer, marks, negative_marks, explanation, order_index, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())`,
-        [uuidv4(), quizId, q.question_text, JSON.stringify(q.options), q.correct_answer, q.marks || 1, q.negative_marks || 0, q.explanation || '', orderIdx]
+        `INSERT INTO questions (id, quiz_id, question_text, options, correct_answer, marks, negative_marks, explanation, image_url, order_index, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())`,
+        [uuidv4(), quizId, q.question_text, JSON.stringify(q.options), q.correct_answer, q.marks || 1, q.negative_marks || 0, q.explanation || '', q.image_url || null, orderIdx]
       );
     }
 

@@ -23,6 +23,7 @@ import examsRouter from './routes/exams';
 import examBuilderRouter from './routes/examBuilder';
 import integrationsRouter from './routes/integrations';
 import publicApiV1Router from './routes/publicApiV1';
+import dripRouter from './routes/drip';
 import admissionsRouter from './routes/admissions';
 import facultiesRouter from './routes/faculties';
 import uploadsRouter from './routes/uploads';
@@ -166,6 +167,7 @@ initializeSocket(httpServer);
 app.use('/api/auth', rateLimiters.auth, authRouter);
 
 // These routers already use the global general limit.
+app.use('/api/lms/drip', dripRouter);
 app.use('/api/lms', lmsRouter);
 
 // Live Classes routes - with specific rate limiting

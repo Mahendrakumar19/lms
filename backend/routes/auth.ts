@@ -14,6 +14,7 @@ import {
 } from '../services/jwt';
 import { generateOTP, hashOTP, verifyOTPHash, otpExpiry, MAX_OTP_ATTEMPTS } from '../services/otp';
 import { sendOTPEmail } from '../services/email';
+import { dispatchOrgWebhook } from './integrations';
 import { authDB } from '../dbPostgres';
 import { pool } from '../config/database';
 import { requireAdmin } from '../middleware/role';
@@ -140,6 +141,7 @@ router.post('/register', authLimiter, requireControl('registration'), async (req
     } catch (mailErr: any) {
       console.warn('[OTP] Registration email delivery failed:', mailErr?.message || mailErr);
     }
+    void dispatchOrgWebhook('default-org', 'user.registered', { email, fullName, source: 'register' });
 
     const mappedUser = {
       id: user.id,

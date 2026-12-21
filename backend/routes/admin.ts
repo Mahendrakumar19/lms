@@ -7,7 +7,7 @@ import { authenticate, AuthRequest } from '../middleware/auth';
 import { requireAdmin, requireSuperAdmin } from '../middleware/role';
 import { systemDB, examSecurityDB, lmsDB, authDB } from '../dbPostgres';
 import { orgOf, loadCourseInOrg, loadUserInOrg, loadManagedUser, ownerOf, inOrg } from '../services/tenant';
-import { withTransaction, queryOne } from '../config/database';
+import { withTransaction, queryOne, query, execute } from '../config/database';
 import { controlEnabled, systemControls } from '../middleware/systemControls';
 import { draftCmsKey, normalizeWebsiteCms, publishedCmsKey, websiteCmsSchema } from '../services/websiteCms';
 
@@ -129,9 +129,67 @@ router.post('/organizations', requireSuperAdmin, async (req: AuthRequest, res: R
   }
 });
 
+let orgBrandingReady = false;
+async function ensureOrgBrandingColumns(): Promise<void> {
+  if (orgBrandingReady) return;
+  await execute(`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS logo_url TEXT`);
+  await execute(`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS primary_color VARCHAR(20) DEFAULT '#2563EB'`);
+  await execute(`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS support_email VARCHAR(150)`);
+  orgBrandingReady = true;
+}
+
+// GET /api/admin/organizations - Super-admin: list all tenant organizations with usage counts
+router.get('/organizations', requireSuperAdmin, async (_req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    await ensureOrgBrandingColumns();
+    const rows = await query(
+      `SELECT o.id, o.name, o.slug, o.is_active AS "isActive",
+              o.logo_url AS "logoUrl", o.primary_color AS "primaryColor", o.support_email AS "supportEmail",
+              o.created_at AS "createdAt",
+              (SELECT COUNT(*)::int FROM users u WHERE u.organization_id = o.id) AS "userCount",
+              (SELECT COUNT(*)::int FROM courses c WHERE c.organization_id = o.id) AS "courseCount",
+              (SELECT COUNT(*)::int FROM enrollments e WHERE e.organization_id = o.id) AS "enrollmentCount"
+       FROM organizations o
+       ORDER BY o.created_at DESC`
+    );
+    res.json({ success: true, data: rows });
+  } catch (error) { next(error); }
+});
+
+// PATCH /api/admin/organizations/:id/status - Super-admin: activate/suspend a tenant organization
+router.patch('/organizations/:id/status', requireSuperAdmin, async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const isActive = req.body?.isActive;
+    if (typeof isActive !== 'boolean') {
+      res.status(400).json({ success: false, error: 'isActive boolean is required.' });
+      return;
+    }
+    if (id === 'default-org' && !isActive) {
+      res.status(400).json({ success: false, error: 'default-org cannot be suspended.' });
+      return;
+    }
+    const updated = await queryOne(
+      'UPDATE organizations SET is_active = $1 WHERE id = $2 RETURNING id, name, slug, is_active AS "isActive"',
+      [isActive, id]
+    );
+    if (!updated) {
+      res.status(404).json({ success: false, error: 'Organization not found.' });
+      return;
+    }
+    res.json({ success: true, data: updated });
+  } catch (error) { next(error); }
+});
+
 router.get('/organization', async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const organization = await queryOne('SELECT id, name, slug FROM organizations WHERE id = $1 AND is_active', [orgOf(req)]);
+    await ensureOrgBrandingColumns();
+    const organization = await queryOne(
+      `SELECT id, name, slug, is_active AS "isActive",
+              logo_url AS "logoUrl", primary_color AS "primaryColor", support_email AS "supportEmail"
+       FROM organizations WHERE id = $1 AND is_active`,
+      [orgOf(req)]
+    );
     if (!organization) {
       res.status(404).json({ success: false, error: 'Organization not found.' });
       return;
@@ -140,15 +198,31 @@ router.get('/organization', async (req: AuthRequest, res: Response, next: NextFu
   } catch (error) { next(error); }
 });
 
+const organizationUpdate = z.object({
+  name: organizationName.optional(),
+  logoUrl: z.string().trim().max(500).optional().nullable(),
+  primaryColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  supportEmail: z.string().trim().email().max(150).optional().nullable(),
+});
+
 router.patch('/organization', async (req: AuthRequest, res: Response, next: NextFunction) => {
-  const name = organizationName.safeParse(req.body?.name);
-  if (!name.success) {
-    res.status(400).json({ success: false, error: 'A valid organization name is required.' });
+  const parsed = organizationUpdate.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ success: false, error: 'Invalid organization details.' });
     return;
   }
   try {
+    await ensureOrgBrandingColumns();
+    const { name, logoUrl, primaryColor, supportEmail } = parsed.data;
     const organization = await queryOne(
-      'UPDATE organizations SET name = $1 WHERE id = $2 AND is_active RETURNING id, name, slug', [name.data, orgOf(req)]
+      `UPDATE organizations
+       SET name = COALESCE($1, name),
+           logo_url = COALESCE($2, logo_url),
+           primary_color = COALESCE($3, primary_color),
+           support_email = COALESCE($4, support_email)
+       WHERE id = $5 AND is_active
+       RETURNING id, name, slug, is_active AS "isActive", logo_url AS "logoUrl", primary_color AS "primaryColor", support_email AS "supportEmail"`,
+      [name ?? null, logoUrl ?? null, primaryColor ?? null, supportEmail ?? null, orgOf(req)]
     );
     if (!organization) {
       res.status(404).json({ success: false, error: 'Organization not found.' });

@@ -3,18 +3,39 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { motion, useReducedMotion } from 'motion/react';
-import { ArrowUpRight, CalendarClock, ClipboardList, FileUp, Plus, RefreshCw, Search, Trash2, Users } from 'lucide-react';
-import { adminApi, lmsApi } from '@/services/api';
+import { ArrowUpRight, CalendarClock, ClipboardList, Copy, Database, Download, FileUp, Plus, RefreshCw, Search, SlidersHorizontal, Trash2, Users } from 'lucide-react';
+import { adminApi, examBuilderApi, lmsApi } from '@/services/api';
 import { Alert, Badge, Button, Input, Modal, Select, Textarea } from '@/components/ui/design-system';
 
 type Exam = { id: string; title: string; type: string; duration?: string; isPublished: boolean };
 type Question = { questionText: string; options: string[]; correctAnswerIndex: number };
+type BankQuestion = { id: string; topic: string; difficulty: string; questionText: string; options: string[]; correctAnswer: string; marks: number; negativeMarks: number };
 type Operations = {
   candidates: number;
   quizzes: { id: string; title: string; published: boolean; questionCount: number }[];
   schedules: { id: string; startDate: string | null; endDate: string | null; enabled: boolean }[];
 };
-type Dialog = 'create' | 'quiz' | 'import' | 'schedule' | 'delete';
+type Dialog = 'create' | 'quiz' | 'import' | 'schedule' | 'delete' | 'clone' | 'blueprint' | 'bank';
+type Blueprint = {
+  timeLimitMinutes: number;
+  passingScore: number;
+  maxAttempts: number;
+  negativeMarking: number;
+  shuffleQuestions: boolean;
+  shuffleOptions: boolean;
+  showResultImmediately: boolean;
+  proctoringEnabled: boolean;
+};
+const defaultBlueprint: Blueprint = {
+  timeLimitMinutes: 60,
+  passingScore: 40,
+  maxAttempts: 1,
+  negativeMarking: 0,
+  shuffleQuestions: false,
+  shuffleOptions: false,
+  showResultImmediately: true,
+  proctoringEnabled: false,
+};
 
 const examTypes = [
   { value: 'exam', label: 'Exam' },
@@ -47,6 +68,23 @@ export default function AdminExamsPage() {
   const [questions, setQuestions] = useState<Question[]>([]);
   const [quizId, setQuizId] = useState('');
   const [shuffle, setShuffle] = useState(false);
+  const [cloneTitle, setCloneTitle] = useState('');
+  const [blueprint, setBlueprint] = useState<Blueprint>(defaultBlueprint);
+  const [bankItems, setBankItems] = useState<BankQuestion[]>([]);
+  const [bankFilter, setBankFilter] = useState({ topic: '', difficulty: '', search: '' });
+  const [bankForm, setBankForm] = useState({
+    topic: 'General',
+    difficulty: 'medium' as 'easy' | 'medium' | 'hard',
+    questionText: '',
+    optA: '',
+    optB: '',
+    optC: '',
+    optD: '',
+    correctAnswerIndex: 0,
+    marks: 1,
+    negativeMarks: 0,
+  });
+  const [populateCount, setPopulateCount] = useState(10);
 
   const filtered = exams.filter(exam =>
     exam.title.toLowerCase().includes(search.trim().toLowerCase()) &&
@@ -84,16 +122,47 @@ export default function AdminExamsPage() {
     return () => controller.abort();
   }, [currentId, refresh]);
 
-  function openDialog(next: Dialog) {
+  function openDialog(next: Dialog, targetQuizId?: string) {
     setDialogError('');
     setForm(newExam);
     setWindowTimes({ start: '', end: '', instructions: '' });
     setRawText('');
     setFile(undefined);
     setQuestions([]);
-    setQuizId(operations?.quizzes[0]?.id ?? '');
+    setQuizId(targetQuizId ?? operations?.quizzes[0]?.id ?? '');
     setShuffle(false);
+    if (next === 'clone' && selected) {
+      setCloneTitle(`${selected.title} (Shift 2)`);
+    }
+    if (next === 'blueprint' && targetQuizId) {
+      setBlueprint(defaultBlueprint);
+      void examBuilderApi.getBlueprint(targetQuizId).then(({ data }) => {
+        setBlueprint({
+          timeLimitMinutes: Number(data.timeLimitMinutes ?? 60),
+          passingScore: Number(data.passingScore ?? 40),
+          maxAttempts: Number(data.maxAttempts ?? 1),
+          negativeMarking: Number(data.negativeMarking ?? 0),
+          shuffleQuestions: Boolean(data.shuffleQuestions),
+          shuffleOptions: Boolean(data.shuffleOptions),
+          showResultImmediately: data.showResultImmediately !== false,
+          proctoringEnabled: Boolean(data.proctoringEnabled),
+        });
+      }).catch(err => setDialogError(err instanceof Error ? err.message : 'Failed to load blueprint.'));
+    }
+    if (next === 'bank') {
+      void loadBank();
+    }
     setDialog(next);
+  }
+
+  async function loadBank(overrides?: Partial<typeof bankFilter>) {
+    const f = { ...bankFilter, ...overrides };
+    try {
+      const { data } = await examBuilderApi.getQuestionBank(f);
+      setBankItems(data || []);
+    } catch (err) {
+      setDialogError(err instanceof Error ? err.message : 'Could not load question bank.');
+    }
   }
 
   async function runAction(action: () => Promise<void>) {
@@ -177,7 +246,10 @@ export default function AdminExamsPage() {
           <h1>Exam operations</h1>
           <p className="mt-1 max-w-xl text-sm text-slate-500">Prepare question sets, schedule sessions, and check candidate enrollment.</p>
         </div>
-        <Button type="button" variant="primary" onClick={() => openDialog('create')}><Plus className="mr-2 size-4" /> New exam</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" onClick={() => openDialog('bank')}><Database className="mr-2 size-4" /> Question bank</Button>
+          <Button type="button" variant="primary" onClick={() => openDialog('create')}><Plus className="mr-2 size-4" /> New exam</Button>
+        </div>
       </header>
 
       {error && <Alert variant="danger">{error}</Alert>}
@@ -250,6 +322,7 @@ export default function AdminExamsPage() {
                 <FileUp className="mr-1.5 size-4" /> Import questions
               </Button>
               <Button type="button" variant="outline" size="sm" onClick={() => openDialog('quiz')}><Plus className="mr-1.5 size-4" /> New quiz</Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => openDialog('clone')}><Copy className="mr-1.5 size-4" /> Clone shift</Button>
               {!selected.isPublished && <Button type="button" variant="outline" size="sm" disabled={busy || !publishedQuizzes}
                 onClick={() => void publish(() => adminApi.publishCourse(selected.id), 'Exam published.')}>Publish exam</Button>}
             </div>
@@ -259,8 +332,13 @@ export default function AdminExamsPage() {
               <ul className="divide-y divide-slate-100">
                 {operations.quizzes.map(quiz => <li key={quiz.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                   <span className="text-sm text-slate-900">{quiz.title} <span className="ml-1 text-xs text-slate-600">{quiz.questionCount} questions</span></span>
-                  {quiz.published ? <Badge variant="success">Published</Badge> : <Button type="button" variant="outline" size="sm"
-                    disabled={busy || !quiz.questionCount} onClick={() => void publish(() => adminApi.publishExamQuiz(quiz.id), 'Quiz published.')}>Publish quiz</Button>}
+                  <div className="flex items-center gap-2">
+                    <Button type="button" variant="ghost" size="sm" onClick={() => openDialog('blueprint', quiz.id)}>
+                      <SlidersHorizontal className="mr-1 size-3.5" /> Rules
+                    </Button>
+                    {quiz.published ? <Badge variant="success">Published</Badge> : <Button type="button" variant="outline" size="sm"
+                      disabled={busy || !quiz.questionCount} onClick={() => void publish(() => adminApi.publishExamQuiz(quiz.id), 'Quiz published.')}>Publish quiz</Button>}
+                  </div>
                 </li>)}
               </ul>
             </div>}
@@ -286,7 +364,7 @@ export default function AdminExamsPage() {
       </div>
 
       <Modal open={Boolean(dialog)} onClose={() => { if (!busy) setDialog(undefined); }}
-        title={dialog === 'create' ? 'New exam draft' : dialog === 'quiz' ? 'New quiz draft' : dialog === 'schedule' ? 'Schedule a session' : dialog === 'import' ? 'Import questions' : 'Delete exam'}>
+        title={dialog === 'create' ? 'New exam draft' : dialog === 'quiz' ? 'New quiz draft' : dialog === 'schedule' ? 'Schedule a session' : dialog === 'import' ? 'Import questions' : dialog === 'clone' ? 'Clone exam / create shift' : dialog === 'blueprint' ? 'Dynamic exam blueprint & rules' : dialog === 'bank' ? 'Reusable question bank' : 'Delete exam'}>
         {dialogError && <div role="alert" className="mb-3"><Alert variant="danger">{dialogError}</Alert></div>}
         {dialog === 'create' && <form className="space-y-3" onSubmit={saveExam}>
           <Input label="Exam name" required maxLength={255} value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} />
@@ -313,7 +391,12 @@ export default function AdminExamsPage() {
           <Input label="Question file" type="file" accept=".txt,.csv,.json,.md,.pdf,.docx" onChange={event => { setFile(event.target.files?.[0]); setQuestions([]); }} />
           <Textarea label="Or paste questions and answer markers" rows={4} disabled={Boolean(file)} value={rawText}
             onChange={event => { setRawText(event.target.value); setQuestions([]); }} />
-          <Button type="button" variant="outline" size="sm" disabled={busy || (!file && !rawText.trim())} onClick={extractQuestions}>Preview questions</Button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={busy || (!file && !rawText.trim())} onClick={extractQuestions}>Preview questions</Button>
+            <a href={examBuilderApi.getCsvTemplateUrl()} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline">
+              <Download className="size-3.5" /> Download CSV template
+            </a>
+          </div>
           {questions.length > 0 && <>
             <div className="max-h-48 overflow-auto rounded-xl border border-slate-200 p-3">
               <ol className="list-decimal space-y-2 pl-5 text-sm">
@@ -330,6 +413,115 @@ export default function AdminExamsPage() {
               })}>Import {questions.length} questions</Button>
             {questions.length > 500 && <p className="text-sm text-slate-600">Import at most 500 questions at a time.</p>}
           </>}
+        </div>}
+        {dialog === 'clone' && <form className="space-y-3" onSubmit={e => {
+          e.preventDefault();
+          if (!currentId) return;
+          void runAction(async () => {
+            const { data } = await examBuilderApi.cloneExam(currentId, cloneTitle.trim());
+            setSelectedId(data.id);
+            complete(`Cloned exam with ${data.clonedQuizzes} quizzes and ${data.clonedQuestions} questions.`);
+          });
+        }}>
+          <p className="text-sm text-slate-600">Duplicates all quizzes, blueprint rules, and questions into a new draft exam shift.</p>
+          <Input label="New exam / shift title" required maxLength={255} value={cloneTitle} onChange={e => setCloneTitle(e.target.value)} />
+          <Button variant="primary" type="submit" disabled={busy || !cloneTitle.trim()}>{busy ? 'Cloning…' : 'Clone exam'}</Button>
+        </form>}
+        {dialog === 'blueprint' && <form className="space-y-3" onSubmit={e => {
+          e.preventDefault();
+          if (!quizId) return;
+          void runAction(async () => {
+            await examBuilderApi.saveBlueprint(quizId, blueprint);
+            complete('Exam blueprint rules saved.');
+          });
+        }}>
+          <div className="grid grid-cols-2 gap-3">
+            <Input label="Time limit (mins)" type="number" min={1} max={600} value={blueprint.timeLimitMinutes} onChange={e => setBlueprint({ ...blueprint, timeLimitMinutes: Number(e.target.value) })} />
+            <Input label="Passing score (%)" type="number" min={0} max={100} value={blueprint.passingScore} onChange={e => setBlueprint({ ...blueprint, passingScore: Number(e.target.value) })} />
+            <Input label="Max attempts" type="number" min={1} max={50} value={blueprint.maxAttempts} onChange={e => setBlueprint({ ...blueprint, maxAttempts: Number(e.target.value) })} />
+            <Input label="Negative marking" type="number" min={0} max={10} step="0.25" value={blueprint.negativeMarking} onChange={e => setBlueprint({ ...blueprint, negativeMarking: Number(e.target.value) })} />
+          </div>
+          <div className="grid grid-cols-2 gap-2 pt-1 text-sm text-slate-700">
+            <label className="flex items-center gap-2"><input type="checkbox" checked={blueprint.shuffleQuestions} onChange={e => setBlueprint({ ...blueprint, shuffleQuestions: e.target.checked })} /> Shuffle questions</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={blueprint.shuffleOptions} onChange={e => setBlueprint({ ...blueprint, shuffleOptions: e.target.checked })} /> Shuffle options</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={blueprint.showResultImmediately} onChange={e => setBlueprint({ ...blueprint, showResultImmediately: e.target.checked })} /> Show result immediately</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={blueprint.proctoringEnabled} onChange={e => setBlueprint({ ...blueprint, proctoringEnabled: e.target.checked })} /> Enable proctoring</label>
+          </div>
+          <Button variant="primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save rules'}</Button>
+        </form>}
+        {dialog === 'bank' && <div className="space-y-4">
+          <form className="space-y-2 rounded-xl border border-slate-200 p-3" onSubmit={e => {
+            e.preventDefault();
+            const options = [bankForm.optA, bankForm.optB, bankForm.optC, bankForm.optD].map(o => o.trim()).filter(Boolean);
+            if (options.length < 2) { setDialogError('Enter at least 2 options.'); return; }
+            void runAction(async () => {
+              await examBuilderApi.addBankQuestion({
+                topic: bankForm.topic.trim() || 'General',
+                difficulty: bankForm.difficulty,
+                questionText: bankForm.questionText.trim(),
+                options,
+                correctAnswerIndex: Math.min(bankForm.correctAnswerIndex, options.length - 1),
+                marks: bankForm.marks,
+                negativeMarks: bankForm.negativeMarks,
+              });
+              setBankForm({ ...bankForm, questionText: '', optA: '', optB: '', optC: '', optD: '' });
+              await loadBank();
+            });
+          }}>
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">Add to bank</p>
+            <div className="grid grid-cols-3 gap-2">
+              <Input label="Topic" value={bankForm.topic} onChange={e => setBankForm({ ...bankForm, topic: e.target.value })} />
+              <Select label="Difficulty" options={[{ value: 'easy', label: 'Easy' }, { value: 'medium', label: 'Medium' }, { value: 'hard', label: 'Hard' }]} value={bankForm.difficulty} onChange={e => setBankForm({ ...bankForm, difficulty: e.target.value as 'easy' | 'medium' | 'hard' })} />
+              <Input label="Marks" type="number" min={0.25} step="0.25" value={bankForm.marks} onChange={e => setBankForm({ ...bankForm, marks: Number(e.target.value) })} />
+            </div>
+            <Textarea label="Question" required rows={2} value={bankForm.questionText} onChange={e => setBankForm({ ...bankForm, questionText: e.target.value })} />
+            <div className="grid grid-cols-2 gap-2">
+              <Input label="Option A" required value={bankForm.optA} onChange={e => setBankForm({ ...bankForm, optA: e.target.value })} />
+              <Input label="Option B" required value={bankForm.optB} onChange={e => setBankForm({ ...bankForm, optB: e.target.value })} />
+              <Input label="Option C" value={bankForm.optC} onChange={e => setBankForm({ ...bankForm, optC: e.target.value })} />
+              <Input label="Option D" value={bankForm.optD} onChange={e => setBankForm({ ...bankForm, optD: e.target.value })} />
+            </div>
+            <div className="flex flex-wrap items-end gap-2">
+              <Select label="Correct option" options={[{ value: '0', label: 'Option A' }, { value: '1', label: 'Option B' }, { value: '2', label: 'Option C' }, { value: '3', label: 'Option D' }]} value={String(bankForm.correctAnswerIndex)} onChange={e => setBankForm({ ...bankForm, correctAnswerIndex: Number(e.target.value) })} />
+              <Button variant="primary" size="sm" type="submit" disabled={busy}>Add question</Button>
+            </div>
+          </form>
+
+          {operations && operations.quizzes.length > 0 && <div className="flex flex-wrap items-end gap-2 rounded-xl bg-blue-50 p-3">
+            <Select label="Auto-fill quiz" options={operations.quizzes.map(q => ({ value: q.id, label: q.title }))} value={quizId} onChange={e => setQuizId(e.target.value)} />
+            <Input label="Random count" type="number" min={1} max={200} value={populateCount} onChange={e => setPopulateCount(Number(e.target.value))} />
+            <Button type="button" variant="primary" size="sm" disabled={busy || !quizId} onClick={() => void runAction(async () => {
+              const { data } = await examBuilderApi.populateQuizFromBank({
+                quizId,
+                count: populateCount,
+                topic: bankFilter.topic || undefined,
+                difficulty: (bankFilter.difficulty || undefined) as 'easy' | 'medium' | 'hard' | undefined,
+              });
+              complete(`Added ${data.inserted} random questions from bank.`);
+            })}>Fill randomly</Button>
+          </div>}
+
+          <div className="flex flex-wrap gap-2">
+            <input placeholder="Filter topic" className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" value={bankFilter.topic} onChange={e => setBankFilter({ ...bankFilter, topic: e.target.value })} />
+            <select className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs" value={bankFilter.difficulty} onChange={e => setBankFilter({ ...bankFilter, difficulty: e.target.value })}>
+              <option value="">All levels</option><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option>
+            </select>
+            <Button type="button" variant="outline" size="sm" onClick={() => void loadBank()}>Apply</Button>
+          </div>
+
+          <ul className="max-h-56 divide-y divide-slate-100 overflow-auto rounded-xl border border-slate-200">
+            {bankItems.length === 0 && <li className="p-3 text-xs text-slate-500">No questions in bank yet.</li>}
+            {bankItems.map(item => <li key={item.id} className="flex items-start justify-between gap-2 p-2.5 text-xs">
+              <div className="min-w-0">
+                <p className="font-medium text-slate-900">{item.questionText}</p>
+                <p className="mt-0.5 text-slate-500">{item.topic} · {item.difficulty} · {item.marks} mark(s)</p>
+              </div>
+              <Button type="button" variant="ghost" size="sm" className="text-red-600" onClick={() => void runAction(async () => {
+                await examBuilderApi.deleteBankQuestion(item.id);
+                await loadBank();
+              })}><Trash2 className="size-3.5" /></Button>
+            </li>)}
+          </ul>
         </div>}
         {dialog === 'delete' && <div className="space-y-4">
           <p className="text-sm text-slate-700">Permanently delete {selected?.title} and its related course data?</p>

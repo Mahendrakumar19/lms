@@ -21,6 +21,7 @@ import {
   ClipboardList,
   Globe,
   Video,
+  Plug,
   LogOut,
   ChevronLeft,
   ChevronRight,
@@ -84,6 +85,8 @@ const navGroups: NavGroup[] = [
   {
     label: 'Administration',
     items: [
+      { key: 'organizations', label: 'Organizations', href: '/admin/organizations', icon: <Building2 className="w-4 h-4" /> },
+      { key: 'integrations', label: 'Integrations & API', href: '/admin/integrations', icon: <Plug className="w-4 h-4" /> },
       { key: 'audit', label: 'Audit Trail', href: '/admin/audit', icon: <ClipboardList className="w-4 h-4" /> },
     ],
   },

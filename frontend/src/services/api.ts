@@ -340,3 +340,76 @@ export const plansApi = {
   updateUserAccess: (userId: string, data: { role?: string; planId?: string | null; customFeatures?: string[] }) =>
     fetchWithAuth(`/plans/admin/users/${userId}`, { method: 'PUT', body: JSON.stringify(data) }),
 };
+
+export const examBuilderApi = {
+  getCsvTemplateUrl: () => `${API_URL}/exams/builder/template/csv`,
+  getBlueprint: (quizId: string) => fetchWithAuth(`/exams/builder/quizzes/${encodeURIComponent(quizId)}/blueprint`),
+  saveBlueprint: (quizId: string, data: {
+    timeLimitMinutes: number;
+    passingScore: number;
+    maxAttempts: number;
+    negativeMarking: number;
+    shuffleQuestions: boolean;
+    shuffleOptions: boolean;
+    showResultImmediately: boolean;
+    proctoringEnabled: boolean;
+  }) => fetchWithAuth(`/exams/builder/quizzes/${encodeURIComponent(quizId)}/blueprint`, { method: 'PUT', body: JSON.stringify(data) }),
+  getQuestionBank: (params?: { topic?: string; difficulty?: string; search?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.topic) q.append('topic', params.topic);
+    if (params?.difficulty) q.append('difficulty', params.difficulty);
+    if (params?.search) q.append('search', params.search);
+    return fetchWithAuth(`/exams/builder/question-bank?${q.toString()}`);
+  },
+  addBankQuestion: (data: {
+    topic: string;
+    difficulty: 'easy' | 'medium' | 'hard';
+    questionText: string;
+    options: string[];
+    correctAnswerIndex: number;
+    marks: number;
+    negativeMarks: number;
+    explanation?: string;
+  }) => fetchWithAuth('/exams/builder/question-bank', { method: 'POST', body: JSON.stringify(data) }),
+  deleteBankQuestion: (id: string) =>
+    fetchWithAuth(`/exams/builder/question-bank/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  populateQuizFromBank: (data: { quizId: string; count: number; topic?: string; difficulty?: 'easy' | 'medium' | 'hard' }) =>
+    fetchWithAuth('/exams/builder/question-bank/populate-quiz', { method: 'POST', body: JSON.stringify(data) }),
+  cloneExam: (courseId: string, newTitle: string) =>
+    fetchWithAuth(`/exams/builder/modules/${encodeURIComponent(courseId)}/clone`, { method: 'POST', body: JSON.stringify({ newTitle }) }),
+};
+
+export const organizationsApi = {
+  getMyOrg: () => fetchWithAuth('/admin/organization'),
+  updateMyOrg: (data: { name?: string; logoUrl?: string | null; primaryColor?: string; supportEmail?: string | null }) =>
+    fetchWithAuth('/admin/organization', { method: 'PATCH', body: JSON.stringify(data) }),
+  listAll: () => fetchWithAuth('/admin/organizations'),
+  create: (data: { name: string; slug: string; adminName: string; adminEmail: string; adminPassword: string }) =>
+    fetchWithAuth('/admin/organizations', { method: 'POST', body: JSON.stringify(data) }),
+  setStatus: (id: string, isActive: boolean) =>
+    fetchWithAuth(`/admin/organizations/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
+};
+
+export const integrationsApi = {
+  getStatus: () => fetchWithAuth('/integrations/status'),
+  testEmail: (to: string) => fetchWithAuth('/integrations/test-email', { method: 'POST', body: JSON.stringify({ to }) }),
+  testStorage: () => fetchWithAuth('/integrations/test-storage', { method: 'POST' }),
+  listApiKeys: () => fetchWithAuth('/integrations/api-keys'),
+  createApiKey: (data: { name: string; scopes: string[] }) =>
+    fetchWithAuth('/integrations/api-keys', { method: 'POST', body: JSON.stringify(data) }),
+  revokeApiKey: (id: string) =>
+    fetchWithAuth(`/integrations/api-keys/${encodeURIComponent(id)}/revoke`, { method: 'PATCH' }),
+  deleteApiKey: (id: string) =>
+    fetchWithAuth(`/integrations/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listWebhooks: () => fetchWithAuth('/integrations/webhooks'),
+  createWebhook: (data: { name: string; url: string; events: string[] }) =>
+    fetchWithAuth('/integrations/webhooks', { method: 'POST', body: JSON.stringify(data) }),
+  toggleWebhook: (id: string, isActive: boolean) =>
+    fetchWithAuth(`/integrations/webhooks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
+  deleteWebhook: (id: string) =>
+    fetchWithAuth(`/integrations/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testWebhook: (id: string) =>
+    fetchWithAuth(`/integrations/webhooks/${encodeURIComponent(id)}/test`, { method: 'POST' }),
+  getDeliveries: (id: string) =>
+    fetchWithAuth(`/integrations/webhooks/${encodeURIComponent(id)}/deliveries`),
+};

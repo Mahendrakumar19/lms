@@ -5,6 +5,7 @@ import { query, queryOne } from '../config/database';
 import { authenticate, type AuthRequest } from '../middleware/auth';
 import { requireAdmin } from '../middleware/role';
 import { orgOf } from '../services/tenant';
+import { dispatchOrgWebhook } from './integrations';
 
 const router = Router();
 const certificateId = z.string().uuid();
@@ -60,6 +61,11 @@ router.post('/', authenticate, requireAdmin, async (req, res, next) => {
       res.status(409).json({ success: false, error: 'An active enrollment and an unused certificate record are required.' });
       return;
     }
+    void dispatchOrgWebhook(orgOf(req), 'certificate.issued', {
+      certificateId: certificate.id,
+      userId: input.data.userId,
+      courseId: input.data.courseId,
+    });
     res.status(201).json({ success: true, data: certificate });
   } catch (error) { next(error); }
 });

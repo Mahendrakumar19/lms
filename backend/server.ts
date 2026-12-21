@@ -20,6 +20,9 @@ import lmsLiveClassesRouter from './routes/lms_live_classes';
 import paymentsRouter from './routes/payments';
 import quizzesRouter from './routes/quizzes';
 import examsRouter from './routes/exams';
+import examBuilderRouter from './routes/examBuilder';
+import integrationsRouter from './routes/integrations';
+import publicApiV1Router from './routes/publicApiV1';
 import admissionsRouter from './routes/admissions';
 import facultiesRouter from './routes/faculties';
 import uploadsRouter from './routes/uploads';
@@ -180,6 +183,9 @@ app.use('/api/payments', (req, res, next) => {
 app.use('/api/quizzes', quizzesRouter);
 
 // Exam routes with specific rate limiting
+app.use('/api/exams/builder', examBuilderRouter);
+app.use('/api/integrations', integrationsRouter);
+app.use('/api/v1', publicApiV1Router);
 app.use('/api/exams', examsRouter);
 
 // Admission routes with specific rate limiting

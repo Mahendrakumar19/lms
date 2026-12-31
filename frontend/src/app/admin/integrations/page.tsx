@@ -293,7 +293,7 @@ export default function AdminIntegrationsPage() {
                     <td className="px-4 py-3 text-right space-x-1">
                       <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run(async () => {
                         const res = await integrationsApi.testWebhook(w.id);
-                        setNotice(`Webhook ping: HTTP ${res.data.statusCode ?? 'ERR'} (${res.data.success ? 'OK' : 'FAILED'})`);
+                        setNotice(res.data.nextAttemptAt ? 'Webhook delivery failed. A retry is scheduled.' : `Webhook ping HTTP ${res.data.statusCode ?? 'ERR'} (${res.data.success ? 'OK' : 'FAILED'})`);
                         await loadAll();
                       })}>Ping</Button>
                       <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run(async () => {
@@ -381,7 +381,9 @@ export default function AdminIntegrationsPage() {
             <li key={d.id} className="py-2">
               <div className="flex items-center justify-between">
                 <span className="font-mono font-semibold">{d.event}</span>
-                <Badge variant={d.success ? 'success' : 'default'}>HTTP {d.statusCode ?? 'ERR'}</Badge>
+                <Badge variant={d.success ? 'success' : d.nextAttemptAt ? 'warning' : 'default'}>
+                  {d.nextAttemptAt ? 'Retry pending' : `HTTP ${d.statusCode ?? 'ERR'}`}
+                </Badge>
               </div>
               {d.responseBody && <p className="mt-1 truncate text-slate-500">{d.responseBody}</p>}
             </li>

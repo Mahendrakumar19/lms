@@ -28,9 +28,9 @@ export default function ExamSessionsPage() {
     <ul className="space-y-3">{sessions?.map(session => <li key={session.id} className="rounded-xl border border-slate-200 p-5">
       <h2 className="font-semibold">{session.title}</h2>
       <p className="my-2 text-sm text-slate-600">{session.startDate ? new Date(session.startDate).toLocaleString() : 'Unscheduled'} – {session.endDate ? new Date(session.endDate).toLocaleString() : 'Unscheduled'}</p>
-      {session.live ? <Link href={`/exams/${encodeURIComponent(examId)}/sessions/${encodeURIComponent(session.id)}/conduct`} className="text-blue-700 underline">
+      {session.live ? <a href={`/exams/${encodeURIComponent(examId)}/sessions/${encodeURIComponent(session.id)}/conduct`} className="text-blue-700 underline">
         {session.canAttempt ? 'Open live session' : 'View session'}
-      </Link> : <Link className="text-blue-700 underline" href={`/student/exams/${encodeURIComponent(examId)}`}>Open exam module</Link>}
+      </a> : <Link className="text-blue-700 underline" href={`/student/exams/${encodeURIComponent(examId)}`}>Open exam module</Link>}
     </li>)}</ul>
   </main>;
 }

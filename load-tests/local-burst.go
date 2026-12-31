@@ -3,23 +3,29 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
 type fixture struct {
 	Base, Course, Quiz, Schedule string
 	Tokens                       []string
+	AttemptIDs                   []string
 	Answers                      json.RawMessage
 	SeededAt                     time.Time
 }
@@ -41,11 +47,22 @@ type result struct {
 type sample struct {
 	Status                int
 	Wire, Ingress, Finish int64
+	TransportError        string
+	ReusedConnection      bool
+	FailedRequestWritten  bool
+	RetriedStart          bool
+	HTTPError             string
 }
+
+const defaultConnectionCap = 256
 
 type operation func(*candidate) (string, string, []byte)
 
 type validator func(*candidate, result) bool
+
+type phasePlan struct {
+	Start, Open, Save, Submit int64
+}
 
 func main() {
 	if len(os.Args) != 3 {
@@ -66,20 +83,64 @@ func main() {
 	if cfg.SeededAt.IsZero() || time.Since(cfg.SeededAt) > 5*time.Minute {
 		log.Fatal("seed a fresh exam fixture before running the burst")
 	}
-	transport := &http.Transport{MaxConnsPerHost: 256, MaxIdleConnsPerHost: 256, MaxIdleConns: 256, IdleConnTimeout: 25 * time.Second}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 180 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	begin, err := client.Post(cfg.Base+"/__stage/begin", "application/json", nil)
-	if err != nil {
-		log.Fatal(err)
+	connectionCap := defaultConnectionCap
+	if value := os.Getenv("EXAM_LOCAL_CONNECTIONS"); value != "" {
+		connectionCap, err = strconv.Atoi(value)
+		if err != nil || connectionCap < 1 || connectionCap > 2048 {
+			log.Fatal("EXAM_LOCAL_CONNECTIONS must be an integer between 1 and 2048")
+		}
 	}
-	begin.Body.Close()
-	if begin.StatusCode != http.StatusNoContent {
-		log.Fatalf("stage begin HTTP %d", begin.StatusCode)
+	var plan phasePlan
+	warmLead := 8 * time.Second
+	planFile := os.Getenv("EXAM_LOCAL_BARRIER_FILE")
+	if planFile != "" {
+		raw, err := os.ReadFile(planFile)
+		if err != nil || json.Unmarshal(raw, &plan) != nil || cfg.Base != "http://127.0.0.1:55445" ||
+			plan.Start <= time.Now().UnixMilli() || plan.Open <= plan.Start || plan.Save <= plan.Open || plan.Submit <= plan.Save {
+			log.Fatal("multi-process load requires a fresh phase plan for the isolated distributed fixture")
+		}
+		if value := os.Getenv("EXAM_LOCAL_WARM_LEAD_MS"); value != "" {
+			ms, err := strconv.Atoi(value)
+			if err != nil || ms < 1000 || ms > 45000 {
+				log.Fatal("EXAM_LOCAL_WARM_LEAD_MS must be between 1000 and 45000")
+			}
+			warmLead = time.Duration(ms) * time.Millisecond
+		}
+	}
+	var client *http.Client
+	var prewarmed int
+	if planFile == "" {
+		var closeClient func()
+		prewarmed = min(connectionCap, len(cfg.Tokens))
+		client, closeClient, _, err = warmClient(base.Host, connectionCap, prewarmed, false)
+		if err != nil {
+			closeClient()
+			log.Fatalf("could not establish staging connections: %v", err)
+		}
+		defer closeClient()
+		begin, err := client.Post(cfg.Base+"/__stage/begin", "application/json", nil)
+		if err != nil {
+			log.Fatal(err)
+		}
+		begin.Body.Close()
+		if begin.StatusCode != http.StatusNoContent {
+			log.Fatalf("stage begin HTTP %d", begin.StatusCode)
+		}
 	}
 	candidates := make([]candidate, len(cfg.Tokens))
+	independent := len(cfg.AttemptIDs) > 0
+	submitOnly := os.Getenv("EXAM_LOCAL_SUBMIT_ONLY") == "1"
+	if independent && (planFile == "" || len(cfg.AttemptIDs) != len(cfg.Tokens)) {
+		log.Fatal("independent save and submit require one preseeded attempt per candidate and an absolute phase plan")
+	}
+	if submitOnly && !independent {
+		log.Fatal("submit-only mode requires preseeded attempts")
+	}
 	for i, token := range cfg.Tokens {
 		candidates[i].Token = token
+		if independent {
+			candidates[i].Attempt = cfg.AttemptIDs[i]
+		}
 	}
 	entry, _ := json.Marshal(map[string]string{"quizId": cfg.Quiz})
 	start := fmt.Sprintf("/api/exams/modules/%s/sessions/%s/conduct", url.PathEscape(cfg.Course), url.PathEscape(cfg.Schedule))
@@ -113,13 +174,31 @@ func main() {
 		}, func(c *candidate, r result) bool { return r.AttemptID == c.Attempt && r.Submitted && !r.Expired }},
 	}
 	var summaries []map[string]any
-	for _, phase := range phases {
-		started := time.Now()
-		rows := runPhase(client, cfg.Base, candidates, phase.Build, phase.Check)
-		stats := summarize(phase.Name, rows, time.Since(started))
+	barriers := []int64{plan.Start, plan.Open, plan.Save, plan.Submit}
+	for index, phase := range phases {
+		if (independent && index < 2) || (submitOnly && phase.Name != "submit") {
+			continue
+		}
+		if independent && phase.Name == "submit" {
+			for index := range candidates {
+				candidates[index].Failed = false
+			}
+		}
+		var release time.Time
+		if planFile != "" {
+			release = time.UnixMilli(barriers[index])
+		}
+		stats := measurePhase(client, base.Host, cfg.Base, candidates, phase.Name, phase.Build, phase.Check, connectionCap, release, warmLead)
 		summaries = append(summaries, stats)
 		line, _ := json.Marshal(stats)
 		fmt.Println(string(line))
+		if os.Getenv("EXAM_START_ONLY") == "1" {
+			break
+		}
+	}
+	if planFile != "" {
+		writeReport(os.Args[2], map[string]any{"candidates": len(candidates), "connectionCap": connectionCap, "phases": summaries})
+		return
 	}
 	resp, err := client.Get(cfg.Base + "/__stage/reconcile")
 	if err != nil {
@@ -133,82 +212,227 @@ func main() {
 	if err := json.NewDecoder(resp.Body).Decode(&reconciliation); err != nil {
 		log.Fatal(err)
 	}
-	report, err := json.MarshalIndent(map[string]any{"candidates": len(candidates), "connectionCap": 256, "phases": summaries,
-		"reconciliation": reconciliation}, "", "  ")
-	if err != nil || os.WriteFile(os.Args[2], report, 0600) != nil {
-		log.Fatal("could not persist results")
-	}
+	writeReport(os.Args[2], map[string]any{"candidates": len(candidates), "connectionCap": connectionCap, "prewarmedConnections": prewarmed,
+		"phases": summaries, "reconciliation": reconciliation})
 	fmt.Println(string(reconciliation))
 }
 
-func runPhase(client *http.Client, base string, candidates []candidate, build operation, validate validator) []sample {
-	rows := make([]sample, len(candidates))
-	var ready, done sync.WaitGroup
-	ready.Add(len(candidates))
-	done.Add(len(candidates))
-	barrier := make(chan struct{})
-	var released time.Time
-	for i := range candidates {
-		go func(index int) {
-			defer done.Done()
-			ready.Done()
-			<-barrier
-			candidate := &candidates[index]
-			rows[index] = sample{Wire: -1, Ingress: -1, Finish: -1}
-			if candidate.Failed {
-				return
-			}
-			method, path, body := build(candidate)
-			req, err := http.NewRequest(method, base+path, bytes.NewReader(body))
-			if err != nil {
-				candidate.Failed = true
-				return
-			}
-			req.Header.Set("Authorization", "Bearer "+candidate.Token)
-			req.Header.Set("Content-Type", "application/json")
-			var traceMu sync.Mutex
-			var sent int64 = -1
-			trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
-				traceMu.Lock()
-				defer traceMu.Unlock()
-				if info.Err == nil && sent < 0 {
-					sent = time.Since(released).Milliseconds()
-				}
-			}}
-			response, err := client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
-			traceMu.Lock()
-			rows[index].Wire = sent
-			traceMu.Unlock()
-			if err != nil {
-				rows[index].Status = -1
-				candidate.Failed = true
-				return
-			}
-			defer response.Body.Close()
-			rows[index].Status = response.StatusCode
-			if serverTime, err := strconv.ParseInt(response.Header.Get("X-Stage-Ingress-Ms"), 10, 64); err == nil {
-				rows[index].Ingress = serverTime - released.UnixMilli()
-			}
-			var payload struct {
-				Success bool
-				Data    result
-			}
-			err = json.NewDecoder(response.Body).Decode(&payload)
-			_, _ = io.Copy(io.Discard, response.Body)
-			rows[index].Finish = time.Since(released).Milliseconds()
-			if response.StatusCode != 200 || err != nil || !payload.Success || !validate(candidate, payload.Data) {
-				candidate.Failed = true
-				if response.StatusCode == 200 {
-					rows[index].Status = -2
-				}
-			}
-		}(i)
+func writeReport(path string, data map[string]any) {
+	report, err := json.MarshalIndent(data, "", "  ")
+	if err != nil || os.WriteFile(path, report, 0600) != nil {
+		log.Fatal("could not persist results")
 	}
-	ready.Wait()
-	released = time.Now()
-	close(barrier)
-	done.Wait()
+}
+
+func measurePhase(client *http.Client, host, base string, candidates []candidate, name string,
+	build operation, check validator, connectionCap int, release time.Time, warmLead time.Duration) map[string]any {
+	var warmCount int
+	var warmError string
+	if client == nil {
+		time.Sleep(time.Until(release.Add(-warmLead)))
+		for _, candidate := range candidates {
+			if !candidate.Failed {
+				warmCount++
+			}
+		}
+		warmCount = min(connectionCap, warmCount)
+		var closeClient func()
+		var err error
+		client, closeClient, warmCount, err = warmClient(host, connectionCap, warmCount, true)
+		if err != nil {
+			warmError = err.Error()
+			connectionCap = max(32, warmCount)
+		}
+		defer closeClient()
+	}
+	if release.IsZero() {
+		release = time.Now()
+	}
+	rows := runPhase(client, base, candidates, build, check, name == "start", connectionCap, release)
+	stats := summarize(name, rows, time.Since(release))
+	if warmCount > 0 {
+		stats["prewarmedConnections"] = warmCount
+	}
+	if warmError != "" {
+		stats["prewarmError"] = warmError
+	}
+	return stats
+}
+
+func warmClient(host string, connectionCap, count int, paced bool) (*http.Client, func(), int, error) {
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	warm, err := prewarm(host, count, dialer, paced)
+	prewarmed := len(warm)
+	if err != nil {
+		connectionCap = max(32, prewarmed)
+	}
+	transport := &http.Transport{MaxConnsPerHost: connectionCap, MaxIdleConnsPerHost: connectionCap, MaxIdleConns: connectionCap,
+		IdleConnTimeout: 10 * time.Second, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if address == host {
+				select {
+				case conn, ok := <-warm:
+					if ok {
+						return conn, nil
+					}
+				default:
+				}
+			}
+			return dialer.DialContext(ctx, network, address)
+		}}
+	client := &http.Client{Transport: transport, Timeout: 180 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return client, func() {
+		transport.CloseIdleConnections()
+		close(warm)
+		for conn := range warm {
+			conn.Close()
+		}
+	}, prewarmed, err
+}
+
+func prewarm(address string, count int, dialer *net.Dialer, paced bool) (chan net.Conn, error) {
+	warm := make(chan net.Conn, count)
+	batch, pause := 32, 10*time.Millisecond
+	if paced {
+		batch, pause = 16, 20*time.Millisecond
+	}
+	for index := 0; index < count; index++ {
+		conn, err := dialer.Dial("tcp4", address)
+		for retry := 1; paced && err != nil && retry <= 3; retry++ {
+			time.Sleep(time.Duration(retry) * 50 * time.Millisecond)
+			conn, err = dialer.Dial("tcp4", address)
+		}
+		if err != nil {
+			return warm, fmt.Errorf("connection %d of %d: %w", index+1, count, err)
+		}
+		warm <- conn
+		if (index+1)%batch == 0 && index+1 < count {
+			time.Sleep(pause)
+		}
+	}
+	return warm, nil
+}
+
+func runPhase(client *http.Client, base string, candidates []candidate, build operation, validate validator, retryStart bool, connectionCap int, released time.Time) []sample {
+	rows := make([]sample, len(candidates))
+	jobs := make(chan int, len(candidates))
+	for index := range candidates {
+		jobs <- index
+	}
+	close(jobs)
+	var workers sync.WaitGroup
+	gate := make(chan struct{})
+	for worker := 0; worker < connectionCap && worker < len(candidates); worker++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			<-gate
+			for index := range jobs {
+				runCandidate(client, base, &candidates[index], &rows[index], build, validate, released, retryStart)
+			}
+		}()
+	}
+	time.Sleep(time.Until(released))
+	close(gate)
+	workers.Wait()
 	return rows
+}
+
+func runCandidate(client *http.Client, base string, candidate *candidate, row *sample, build operation, validate validator, released time.Time, retryStart bool) {
+	*row = sample{Wire: -1, Ingress: -1, Finish: -1}
+	if candidate.Failed {
+		return
+	}
+	method, path, body := build(candidate)
+	req, err := http.NewRequest(method, base+path, bytes.NewReader(body))
+	if err != nil {
+		candidate.Failed = true
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+candidate.Token)
+	req.Header.Set("Content-Type", "application/json")
+	var traceMu sync.Mutex
+	var sent int64 = -1
+	var reused bool
+	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		traceMu.Lock()
+		reused = info.Reused
+		traceMu.Unlock()
+	}, WroteRequest: func(info httptrace.WroteRequestInfo) {
+		traceMu.Lock()
+		defer traceMu.Unlock()
+		if info.Err == nil && sent < 0 {
+			sent = time.Since(released).Milliseconds()
+		}
+	}}
+	traced := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	response, err := client.Do(traced)
+	if err != nil {
+		traceMu.Lock()
+		row.FailedRequestWritten = sent >= 0
+		row.ReusedConnection = reused
+		traceMu.Unlock()
+		row.TransportError = transportError(err)
+	}
+	if err != nil && retryStart {
+		// Start is idempotent per candidate and schedule, including when the first response was lost.
+		row.RetriedStart = true
+		time.Sleep(100 * time.Millisecond)
+		retry := traced.Clone(traced.Context())
+		retry.Body, _ = req.GetBody()
+		response, err = client.Do(retry)
+	}
+	traceMu.Lock()
+	row.Wire = sent
+	traceMu.Unlock()
+	if err != nil {
+		row.Status = -1
+		candidate.Failed = true
+		return
+	}
+	defer response.Body.Close()
+	row.Status = response.StatusCode
+	if serverTime, err := strconv.ParseInt(response.Header.Get("X-Stage-Ingress-Ms"), 10, 64); err == nil {
+		row.Ingress = serverTime - released.UnixMilli()
+	}
+	var payload struct {
+		Success bool
+		Data    result
+		Error   string
+		Code    string
+	}
+	err = json.NewDecoder(response.Body).Decode(&payload)
+	_, _ = io.Copy(io.Discard, response.Body)
+	row.Finish = time.Since(released).Milliseconds()
+	if response.StatusCode >= 400 {
+		switch {
+		case strings.Contains(payload.Error, "timeout exceeded when trying to connect"):
+			row.HTTPError = "database_pool_timeout"
+		case payload.Code == "AUTH_UNAVAILABLE":
+			row.HTTPError = "authentication_database_unavailable"
+		case response.StatusCode == http.StatusConflict:
+			row.HTTPError = "attempt_conflict"
+		default:
+			row.HTTPError = "other_http_error"
+		}
+	}
+	if response.StatusCode != 200 || err != nil || !payload.Success || !validate(candidate, payload.Data) {
+		candidate.Failed = true
+		if response.StatusCode == 200 {
+			row.Status = -2
+		}
+	}
+}
+
+func transportError(err error) string {
+	var requestError *url.Error
+	if errors.As(err, &requestError) {
+		err = requestError.Err
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return fmt.Sprintf("socket %d: %s", errno, errno.Error())
+	}
+	return err.Error()
 }
 
 func summarize(name string, samples []sample, duration time.Duration) map[string]any {
@@ -217,9 +441,29 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 	finish := make([]int64, 0, len(samples))
 	response := make([]int64, 0, len(samples))
 	counts := map[int]int{}
+	transportErrors := map[string]int{}
+	httpErrors := map[string]int{}
+	reusedFailures := 0
+	writtenFailures := 0
+	startRetries := 0
 	inFirstSecond := 0
 	for _, row := range samples {
 		counts[row.Status]++
+		if row.HTTPError != "" {
+			httpErrors[row.HTTPError]++
+		}
+		if row.RetriedStart {
+			startRetries++
+		}
+		if row.TransportError != "" {
+			transportErrors[row.TransportError]++
+			if row.ReusedConnection {
+				reusedFailures++
+			}
+			if row.FailedRequestWritten {
+				writtenFailures++
+			}
+		}
 		if row.Wire >= 0 {
 			wire = append(wire, row.Wire)
 		}
@@ -237,6 +481,7 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 		}
 	}
 	return map[string]any{"operation": name, "codes": counts, "arrivedWithin1s": inFirstSecond, "wallMs": duration.Milliseconds(),
+		"httpErrors": httpErrors, "transportErrors": transportErrors, "reusedConnectionFailures": reusedFailures, "writtenRequestFailures": writtenFailures, "startRetries": startRetries,
 		"dispatchMs": percentiles(wire), "serverArrivalMs": percentiles(ingress), "completedSinceBarrierMs": percentiles(finish),
 		"responseAfterDispatchMs": percentiles(response)}
 }

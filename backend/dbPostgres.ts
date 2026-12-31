@@ -9,6 +9,7 @@ import fs from 'fs';
 import path from 'path';
 import type { PoolClient } from 'pg';
 import { snapshotLivePapers } from './services/liveExam';
+import { studentAttempt } from './services/quizVisibility';
 
 // ============================================
 // INITIALIZATION
@@ -134,6 +135,7 @@ export const authDB = {
         id, full_name as "fullName", email, mobile, password_hash as "passwordHash",
         role, avatar_url as "avatarUrl", state, district, target_exam as "targetExam",
         is_email_verified as "isEmailVerified", is_active as "isActive",
+        organization_id as "organizationId",
         last_login_at as "lastLoginAt", created_at as "createdAt", updated_at as "updatedAt"
       FROM users WHERE email = $1 LIMIT 1`,
       [email.toLowerCase()]
@@ -332,14 +334,17 @@ export const authDB = {
   },
 
   // Session Management (Redis-backed)
-  async createSession(userId: string, sessionId: string, refreshToken: string, expiresAt: Date): Promise<void> {
+  async createSession(userId: string, sessionId: string, refreshToken: string, expiresAt: Date, transaction?: PoolClient): Promise<void> {
     const now = new Date().toISOString();
-    await execute(
-      `INSERT INTO sessions (id, user_id, refresh_token, expires_at, created_at)
+    const statement = `INSERT INTO sessions (id, user_id, refresh_token, expires_at, created_at)
        VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (id) DO UPDATE SET refresh_token = EXCLUDED.refresh_token, expires_at = EXCLUDED.expires_at`,
-      [sessionId, userId, refreshToken, expiresAt.toISOString(), now]
-    );
+       ON CONFLICT (id) DO UPDATE SET refresh_token = EXCLUDED.refresh_token, expires_at = EXCLUDED.expires_at`;
+    const values = [sessionId, userId, refreshToken, expiresAt.toISOString(), now];
+    if (transaction) {
+      await transaction.query(statement, values);
+      return;
+    }
+    await execute(statement, values);
 
     // Also store in Redis for fast lookup
     await setSession(sessionId, { userId, refreshToken, expiresAt: expiresAt.toISOString() },
@@ -978,7 +983,7 @@ export const lmsDB: any = {
                   ORDER BY qa.completed_at DESC`, [userId]);
   },
 
-  async getStudentExamResults(userId: string, organizationId: string): Promise<any[]> {
+  async getStudentExamResults(userId: string, organizationId: string, resultId: string | null = null): Promise<any[]> {
     // Get all completed attempts for the user with quiz and course details
     const attempts = await query(
       `SELECT qa.*, q.title as quiz_title, q.show_results_immediately, c.title as course_title
@@ -986,14 +991,17 @@ export const lmsDB: any = {
        JOIN quizzes q ON q.id = qa.quiz_id
        JOIN courses c ON c.id = q.course_id
        WHERE qa.user_id = $1 AND qa.status = 'completed' AND COALESCE(c.organization_id, 'default-org') = $2
-       ORDER BY qa.completed_at DESC`,
-      [userId, organizationId]
+         AND ($3::text IS NULL OR qa.id = $3 OR qa.exam_session_id = $3)
+       ORDER BY (qa.id = $3) DESC, qa.completed_at DESC`,
+      [userId, organizationId, resultId]
     );
 
     // For each attempt, calculate rank and percentile
     const results = await Promise.all(attempts.map(async (attempt: any) => {
+      const detail = resultId ? { breakdown: studentAttempt(attempt).answers } : {};
       if (attempt.show_results_immediately === false) {
         return {
+          ...detail,
           id: attempt.id, attemptId: attempt.id, quizId: attempt.quiz_id, quizTitle: attempt.quiz_title, courseTitle: attempt.course_title,
           timeTaken: attempt.time_spent_seconds || 0, status: 'AWAITING_RESULT', submittedAt: attempt.completed_at
         };
@@ -1020,6 +1028,7 @@ export const lmsDB: any = {
       const percentile = totalStudents > 0 ? ((totalStudents - rank + 1) / totalStudents) * 100 : 0;
 
       return {
+        ...detail,
         id: attempt.id,
         examId: attempt.exam_session_id || '',
         attemptId: attempt.id,
@@ -1386,6 +1395,10 @@ export const lmsDB: any = {
     return query('SELECT * FROM exam_schedules WHERE course_id = $1 ORDER BY start_date DESC', [courseId]);
   },
 
+  async getExamScheduleById(courseId: string, scheduleId: string): Promise<any | null> {
+    return queryOne('SELECT * FROM exam_schedules WHERE id = $1 AND course_id = $2', [scheduleId, courseId]);
+  },
+
   async getExamQuizSummary(courseId: string): Promise<any[]> {
     return query(
       `SELECT q.id, q.title, q.description, q.is_published AS published, COUNT(p.id)::int AS "questionCount",
@@ -1657,7 +1670,7 @@ export const examSecurityDB = {
       if (allowed.includes(key) && value !== undefined) {
         const column = key.replace(/([A-Z])/g, '_$1').toLowerCase();
         updates.push(`${column} = $${paramIndex}`);
-        values.push(typeof value === 'object' ? JSON.stringify(value) : value);
+        values.push(key === 'config' || key === 'proxyConfig' ? JSON.stringify(value) : value);
         paramIndex++;
       }
     }

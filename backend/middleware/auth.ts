@@ -21,27 +21,43 @@ export class AuthError extends Error {
   }
 }
 
-/**
- * Turns a bearer token into the caller's identity. Role, organization and active state always come
- * from the users table, never from token claims, so a removed, suspended, moved or demoted user
- * loses access at once. Throws AuthError; there is no anonymous or default-org fallback.
- */
-export async function resolveTokenUser(token: string): Promise<TokenPayload> {
+type AccessIdentity = { kind: 'master' } | { kind: 'token'; payload: TokenPayload };
+
+function verifyAccessIdentity(token: string): AccessIdentity {
   if (ADMIN_MASTER_KEY && token === ADMIN_MASTER_KEY) {
+    return { kind: 'master' };
+  }
+
+  try {
+    return { kind: 'token', payload: verifyAccessToken(token) };
+  } catch (err: any) {
+    if (err?.name === 'TokenExpiredError') throw new AuthError(401, 'Token expired', 'AUTH_TOKEN_EXPIRED');
+    throw new AuthError(401, 'Invalid token', 'AUTH_INVALID_TOKEN');
+  }
+}
+
+export function requiredAccessIdentity(req: Request): AccessIdentity {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) throw new AuthError(401, 'No token provided', 'AUTH_MISSING_TOKEN');
+  return verifyAccessIdentity(header.slice(7).trim());
+}
+
+export async function resolveTokenUser(token: string): Promise<TokenPayload> {
+  return resolveAccessIdentity(verifyAccessIdentity(token));
+}
+
+/**
+ * Read the caller's current role, organization and active state from the database.
+ * Verified token claims establish identity without granting a role or tenant.
+ */
+export async function resolveAccessIdentity(identity: AccessIdentity): Promise<TokenPayload> {
+  if (identity.kind === 'master') {
     return {
       userId: 'admin-master', email: 'admin@twelveedu.com', role: 'admin', sessionId: 'master',
       organizationId: DEFAULT_ORG, isSuperAdmin: true,
     };
   }
-
-  let payload: TokenPayload;
-  try {
-    payload = verifyAccessToken(token);
-  } catch (err: any) {
-    if (err?.name === 'TokenExpiredError') throw new AuthError(401, 'Token expired', 'AUTH_TOKEN_EXPIRED');
-    throw new AuthError(401, 'Invalid token', 'AUTH_INVALID_TOKEN');
-  }
-
+  const { payload } = identity;
   let row: any;
   try {
     row = await queryOne(
@@ -73,7 +89,7 @@ export async function resolveTokenUser(token: string): Promise<TokenPayload> {
   };
 }
 
-function sendAuthError(res: Response, err: any): void {
+export function sendAuthError(res: Response, err: any): void {
   const known = err instanceof AuthError;
   if (!known) console.error('[Auth] Unexpected error:', err);
   res.status(known ? err.status : 500).json({
@@ -84,13 +100,8 @@ function sendAuthError(res: Response, err: any): void {
 }
 
 export async function authenticate(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ success: false, error: 'No token provided', code: 'AUTH_MISSING_TOKEN' });
-    return;
-  }
   try {
-    req.user = await resolveTokenUser(authHeader.slice(7).trim());
+    req.user = await resolveAccessIdentity(requiredAccessIdentity(req));
   } catch (err) {
     sendAuthError(res, err);
     return;

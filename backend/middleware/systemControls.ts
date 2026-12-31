@@ -2,7 +2,7 @@ import type { RequestHandler } from 'express';
 import { systemDB } from '../dbPostgres';
 
 export const systemControls = {
-  registration: { key: 'registration.enabled', label: 'Student registration', description: 'Allow new self-service accounts.', initial: true },
+  registration: { key: 'registration.enabled', label: 'Public registration', description: 'Allow new student accounts and organization signup requests.', initial: true },
   exams: { key: 'exam.enabled', label: 'New exam starts', description: 'Allow new scheduled exam attempts. Existing live attempts can resume and submit.', initial: true },
   payments: { key: 'payments.enabled', label: 'Course checkout', description: 'Allow new Razorpay orders through Payments. Existing orders can settle or be refunded.', initial: true },
   admissions: { key: 'admission.forms_open', label: 'Admission applications', description: 'Allow applicants to start and submit forms.', initial: true },

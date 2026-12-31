@@ -10,6 +10,7 @@ type Org = {
   name: string;
   slug: string;
   isActive: boolean;
+  pendingApproval?: boolean;
   logoUrl?: string | null;
   primaryColor?: string | null;
   supportEmail?: string | null;
@@ -205,12 +206,14 @@ export default function AdminOrganizationsPage() {
                     <td className="px-4 py-3 tabular-nums">{org.courseCount ?? 0}</td>
                     <td className="px-4 py-3 tabular-nums">{org.enrollmentCount ?? 0}</td>
                     <td className="px-4 py-3">
-                      <Badge variant={org.isActive ? 'success' : 'default'}>{org.isActive ? 'Active' : 'Suspended'}</Badge>
+                      <Badge variant={org.pendingApproval ? 'warning' : org.isActive ? 'success' : 'default'}>
+                        {org.pendingApproval ? 'Awaiting approval' : org.isActive ? 'Active' : 'Suspended'}
+                      </Badge>
                     </td>
                     <td className="px-4 py-3 text-right">
                       {org.id !== 'default-org' && (
                         <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void toggleStatus(org)}>
-                          {org.isActive ? 'Suspend' : 'Activate'}
+                          {org.pendingApproval ? 'Approve' : org.isActive ? 'Suspend' : 'Activate'}
                         </Button>
                       )}
                     </td>

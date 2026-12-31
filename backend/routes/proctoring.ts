@@ -5,6 +5,8 @@ import { inOrg, enrolledOrStaff, ownerOf } from '../services/tenant';
 import { requireAdmin, requireStudent } from '../middleware/role';
 import { lmsDB, examSecurityDB, systemDB } from '../dbPostgres';
 import { v4 as uuidv4 } from 'uuid';
+import { verifySebRequest } from '../services/seb';
+import { controlEnabled } from '../middleware/systemControls';
 
 const router = Router();
 
@@ -73,7 +75,6 @@ router.post('/initialize', authenticate, requireStudent, inOrg('quiz', 'body.qui
             proctoringRequired: true,
             sebRequired: sebEnabled,
             sebConfig: sebConfig ? {
-              browserExamKey: sebConfig.browser_exam_key,
               allowedDomains: sebConfig.allowed_domains,
               blockedUrls: sebConfig.blocked_urls,
               forceFullscreen: sebConfig.force_fullscreen,
@@ -105,7 +106,6 @@ router.post('/initialize', authenticate, requireStudent, inOrg('quiz', 'body.qui
         proctoringRequired: true,
         sebRequired: sebEnabled,
         sebConfig: sebConfig ? {
-          browserExamKey: sebConfig.browser_exam_key,
           allowedDomains: sebConfig.allowed_domains,
           blockedUrls: sebConfig.blocked_urls,
           forceFullscreen: sebConfig.force_fullscreen,
@@ -145,7 +145,6 @@ const startProctoringSchema = z.object({
     audioFingerprint: z.string().optional()
   }),
   sebClientHash: z.string().optional(),
-  sebBrowserExamKey: z.string().optional(),
   cameraGranted: z.boolean(),
   micGranted: z.boolean().optional()
 });
@@ -158,7 +157,7 @@ router.post('/start', authenticate, requireStudent, inOrg('quiz', 'body.quizId')
       return;
     }
 
-    const { quizId, attemptId, fingerprint, sebClientHash, sebBrowserExamKey, cameraGranted, micGranted } = parsed.data;
+    const { quizId, attemptId, fingerprint, sebClientHash, cameraGranted, micGranted } = parsed.data;
 
     // A client-chosen attempt id must be new or the caller's own.
     const attemptOwner = attemptId ? await ownerOf('attempt', attemptId) : null;
@@ -179,9 +178,9 @@ router.post('/start', authenticate, requireStudent, inOrg('quiz', 'body.quizId')
     }
 
     // Validate SEB if required
-    const sebEnabled = await systemDB.getSettingValue('exam.security.seb.enabled', false);
-    if (sebEnabled && !sebBrowserExamKey) {
-      res.status(400).json({
+    const sebEnabled = controlEnabled(await systemDB.getSettingValue('exam.security.seb.enabled', false), false);
+    if (sebEnabled && !(await verifySebRequest(req, res.locals.owner.courseId))) {
+      res.status(403).json({
         success: false,
         error: 'Safe Exam Browser required. Please launch exam from SEB client.',
         code: 'SEB_REQUIRED'
@@ -224,8 +223,7 @@ router.post('/start', authenticate, requireStudent, inOrg('quiz', 'body.quizId')
       timezone: fingerprint.timezone,
       language: fingerprint.language,
       sebClientHash,
-      sebBrowserExamKey,
-      sebValidated: sebEnabled && !!sebBrowserExamKey,
+      sebValidated: sebEnabled,
       ipAddress: clientIp,
       ipCountry: 'IN', // Would be from geolocation
       ipRegion: 'Bihar',

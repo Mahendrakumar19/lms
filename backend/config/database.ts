@@ -1,5 +1,8 @@
 import pg from 'pg';
 import dotenv from 'dotenv';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { requestTiming, timed } from './requestTiming';
 
 dotenv.config();
 
@@ -25,6 +28,37 @@ pool.on('error', (err) => {
   // pg removes the failed idle connection. Other clients can reconnect after a database failover.
   console.error('[DB] Unexpected error on idle client', err);
 });
+
+const reservedClient = new AsyncLocalStorage<pg.PoolClient>();
+
+export class DatabaseCheckoutError extends Error {
+  constructor(readonly cause: unknown) {
+    super('Database connection unavailable');
+  }
+}
+
+/** Reuse one checkout for a short sequence of awaited database operations. */
+export async function withDatabaseConnection<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  let client: pg.PoolClient;
+  signal?.throwIfAborted();
+  try {
+    client = await timed('dbPoolWait', () => pool.connect());
+  } catch {
+    // No authentication query or transaction has run, so a single checkout retry is safe.
+    await timed('dbCheckoutRetryDelay', () => sleep(100 + Math.floor(Math.random() * 150), undefined, { signal }));
+    try {
+      client = await timed('dbPoolWait', () => pool.connect());
+    } catch (error) {
+      throw new DatabaseCheckoutError(error);
+    }
+  }
+  try {
+    signal?.throwIfAborted();
+    return await reservedClient.run(client, work);
+  } finally {
+    client.release();
+  }
+}
 
 // Health check
 export async function healthCheck(): Promise<boolean> {
@@ -52,17 +86,18 @@ export async function closePool(): Promise<void> {
 export async function withTransaction<T>(
   callback: (client: pg.PoolClient) => Promise<T>
 ): Promise<T> {
-  const client = await pool.connect();
+  const reserved = reservedClient.getStore();
+  const client = reserved ?? await timed('dbPoolWait', () => pool.connect());
   try {
-    await client.query('BEGIN');
+    await timed('dbBegin', () => client.query('BEGIN'));
     const result = await callback(client);
-    await client.query('COMMIT');
+    await timed('dbCommit', () => client.query('COMMIT'));
     return result;
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
   } finally {
-    client.release();
+    if (!reserved) client.release();
   }
 }
 
@@ -76,7 +111,7 @@ export async function query<T = any>(
 
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
-      const result = await pool.query(sql, params);
+      const result = await measuredQuery(sql, params);
       return result.rows as T[];
     } catch (err: any) {
       lastError = err;
@@ -107,7 +142,19 @@ export async function execute(
   sql: string,
   params?: any[]
 ): Promise<pg.QueryResult> {
-  return pool.query(sql, params);
+  return measuredQuery(sql, params);
+}
+
+async function measuredQuery(sql: string, params?: any[]) {
+  const reserved = reservedClient.getStore();
+  if (reserved) return timed('dbStandalone', () => reserved.query(sql, params));
+  if (!requestTiming.getStore()) return pool.query(sql, params);
+  const client = await timed('dbPoolWait', () => pool.connect());
+  try {
+    return await timed('dbStandalone', () => client.query(sql, params));
+  } finally {
+    client.release();
+  }
 }
 
 // Pagination helper

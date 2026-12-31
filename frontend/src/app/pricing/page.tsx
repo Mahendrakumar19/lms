@@ -7,6 +7,7 @@ import { Check, X, Shield, Award, Zap, GraduationCap, Briefcase, Building2 } fro
 import SiteHeader from '@/components/layout/SiteHeader';
 import SiteFooter from '@/components/layout/SiteFooter';
 import { plansApi } from '@/services/api';
+import { useAuthStore } from '@/stores/authStore';
 
 type PricingTab = 'individuals' | 'professionals' | 'business';
 
@@ -174,6 +175,37 @@ function PricingInner() {
   const [activeTab, setActiveTab] = useState<PricingTab>('individuals');
   const [dynamicPlans, setDynamicPlans] = useState<Record<PricingTab, any[]> | null>(null);
   const [selectedNotice, setSelectedNotice] = useState<string | null>(null);
+  const [billingBusy, setBillingBusy] = useState(false);
+  const [subscription, setSubscription] = useState<{ status: string; paidUntil?: string; hasProvider: boolean; cancelRequested: boolean }>();
+  const authenticated = useAuthStore(state => state.isAuthenticated);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    plansApi.getMyAccess().then(({ data }) => setSubscription(data.subscription ?? undefined)).catch(() => {});
+  }, [authenticated]);
+
+  async function subscribe(planId: string) {
+    setBillingBusy(true);
+    setSelectedNotice(null);
+    try {
+      const { data } = await plansApi.startRecurringCheckout(planId);
+      window.location.assign(data.checkoutUrl);
+    } catch (error) {
+      setSelectedNotice(error instanceof Error ? error.message : 'Could not open recurring checkout.');
+    } finally { setBillingBusy(false); }
+  }
+
+  async function cancelSubscription() {
+    setBillingBusy(true);
+    setSelectedNotice(null);
+    try {
+      await plansApi.cancelRecurringSubscription();
+      setSubscription(previous => previous && { ...previous, cancelRequested: true });
+      setSelectedNotice('Cancellation confirmed. Any paid access remains available until the paid period ends.');
+    } catch (error) {
+      setSelectedNotice(error instanceof Error ? error.message : 'Could not cancel subscription.');
+    } finally { setBillingBusy(false); }
+  }
 
   useEffect(() => {
     const tab = searchParams.get('tab') as PricingTab | null;
@@ -199,6 +231,7 @@ function PricingInner() {
             grouped[cat].push({
               id: p.id,
               slug: p.slug,
+              recurring: p.recurring,
               name: p.name,
               price: p.price,
               period: p.period,
@@ -225,6 +258,18 @@ function PricingInner() {
       <SiteHeader />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-14">
+        {subscription && (
+          <section aria-label="Your subscription" className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 text-sm">
+            <p>
+              Subscription status <strong>{subscription.cancelRequested ? 'Cancellation scheduled' : subscription.status}</strong>
+              {subscription.paidUntil && <> · Paid through {new Date(subscription.paidUntil).toLocaleDateString()}</>}
+            </p>
+            {subscription.hasProvider && !subscription.cancelRequested && ['created', 'authenticated', 'active', 'pending', 'halted', 'paused'].includes(subscription.status) &&
+              <button type="button" disabled={billingBusy} onClick={cancelSubscription} className="rounded-lg border px-3 py-2 font-semibold">
+                Cancel at period end
+              </button>}
+          </section>
+        )}
         <div className="text-center mb-10">
           <h1 className="font-heading text-4xl font-extrabold text-slate-900 mb-3">
             Simple, Transparent Plans
@@ -304,16 +349,21 @@ function PricingInner() {
                   ))}
                 </ul>
               </div>
-              <Link
-                href={plan.href}
+              {plan.recurring && authenticated ? (
+                <button type="button" disabled={billingBusy} onClick={() => subscribe(plan.id)}
+                  className="rounded-xl bg-blue-600 py-3 text-center text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-60">
+                  Subscribe with Razorpay
+                </button>
+              ) : <Link
+                href={plan.recurring ? '/auth/login' : plan.href}
                 className={`block text-center py-3 rounded-xl text-xs font-bold transition-colors ${
                   plan.badge
                     ? 'bg-blue-600 text-white hover:bg-blue-700'
                     : 'bg-slate-900 text-white hover:bg-slate-800'
                 }`}
               >
-                {plan.cta}
-              </Link>
+                {plan.recurring ? 'Sign in to subscribe' : plan.cta}
+              </Link>}
             </div>
           ))}
         </div>

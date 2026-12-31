@@ -1,6 +1,6 @@
 'use client';
 
-import { fetchWithAuth } from '@/services/api';
+import { API_URL, fetchWithAuth } from '@/services/api';
 
 import { useState, useEffect } from 'react';
 import {
@@ -99,7 +99,7 @@ export default function AdminInvigilatorsPage() {
   };
 
   const loadInvigilators = async () => {
-    const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/invigilators`, {
+    const res = await fetch(`${API_URL}/admin/invigilators`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
     });
     const data = await res.json();
@@ -107,7 +107,7 @@ export default function AdminInvigilatorsPage() {
   };
 
   const loadCenters = async () => {
-    const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admissions/admin/centers/all`, {
+    const res = await fetch(`${API_URL}/admissions/admin/centers/all`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
     });
     const data = await res.json();
@@ -115,7 +115,7 @@ export default function AdminInvigilatorsPage() {
   };
 
   const loadShifts = async () => {
-    const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admissions/admin/shifts/all`, {
+    const res = await fetch(`${API_URL}/admissions/admin/shifts/all`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
     });
     const data = await res.json();
@@ -123,7 +123,7 @@ export default function AdminInvigilatorsPage() {
   };
 
   const loadAvailableUsers = async () => {
-    const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/users?role=invigilator`, {
+    const res = await fetch(`${API_URL}/admin/users?role=invigilator`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
     });
     const data = await res.json();
@@ -132,8 +132,8 @@ export default function AdminInvigilatorsPage() {
 
   const handleSubmit = async () => {
     const url = editingInvigilator
-      ? `${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/invigilators/${editingInvigilator.id}`
-      : `${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/invigilators`;
+      ? `${API_URL}/admin/invigilators/${editingInvigilator.id}`
+      : `${API_URL}/admin/invigilators`;
     const method = editingInvigilator ? 'PUT' : 'POST';
     try {
       const res = await fetch(url, {
@@ -161,7 +161,7 @@ export default function AdminInvigilatorsPage() {
   const handleDelete = async (id: string) => {
     if (!confirm('Delete this invigilator assignment?')) return;
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/invigilators/${id}`, {
+      const res = await fetch(`${API_URL}/admin/invigilators/${id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });

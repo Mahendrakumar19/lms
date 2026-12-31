@@ -1245,8 +1245,29 @@ declare global {
 function ExamRegistrationPageWrapper() {
   return (
     <Suspense fallback={<div className="min-h-screen flex items-center justify-center">Loading...</div>}>
-      <ExamRegistrationPage />
+      <ExamRegistrationMode />
     </Suspense>
+  );
+}
+
+function ExamRegistrationMode() {
+  const params = useSearchParams();
+  if (params.get('mode') === 'offline' || params.get('payment_id')) return <ExamRegistrationPage />;
+
+  return (
+    <main className="mx-auto max-w-xl space-y-5 px-6 py-12">
+      <h1 className="text-3xl font-bold">Exam registration</h1>
+      <p className="text-slate-600">Choose an online exam to view its schedule and registration details.</p>
+      <Link href="/exams" className="inline-flex rounded-lg bg-indigo-700 px-4 py-2 text-sm font-semibold text-white">
+        Browse online exams
+      </Link>
+      <details className="rounded-xl border border-slate-200 p-4">
+        <summary className="cursor-pointer font-semibold">Offline test centre option</summary>
+        <Link href="/auth/register/exam?mode=offline" className="mt-3 inline-block text-indigo-700 underline">
+          Apply for an exam at a test centre
+        </Link>
+      </details>
+    </main>
   );
 }
 

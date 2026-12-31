@@ -7,10 +7,11 @@ import { requireAdmin, requireStudent } from '../middleware/role';
 import { lmsDB, systemDB } from '../dbPostgres';
 import { controlEnabled, systemControls } from '../middleware/systemControls';
 import { examRateLimiters } from '../middleware/rateLimiter';
-import { inOrg, orgOf } from '../services/tenant';
+import { inOrg, orgOf, resolveCourseExamSchedule } from '../services/tenant';
 import { studentAttempt } from '../services/quizVisibility';
 import { enterLiveExam, isLiveQuiz, LiveExamError, livePaperSummaries } from '../services/liveExam';
 import liveExamRouter from './liveExam';
+import { verifySebRequest } from '../services/seb';
 
 const router = Router();
 router.use('/live', liveExamRouter);
@@ -689,6 +690,8 @@ router.get('/modules/:examId/sessions/:sessionId', authenticate, reqStudent, inO
           instructions: schedule.instructions,
           isActive: schedule.is_active,
           live: schedule.live_enabled === true,
+          requiresSeb: schedule.live_enabled === true && process.env.LIVE_EXAM_REQUIRE_SEB === 'true',
+          requiresCamera: schedule.live_enabled === true && process.env.LIVE_EXAM_REQUIRE_SEB !== 'true',
           canAttempt: isSessionOpen(schedule, Date.now()),
           quizCount: publishedQuizzes.length,
           totalQuestions,
@@ -710,44 +713,40 @@ router.get('/modules/:examId/sessions/:sessionId', authenticate, reqStudent, inO
 });
 
 // POST /api/exams/modules/:examId/sessions/:sessionId/conduct - Start proctored exam session
-router.post('/modules/:examId/sessions/:sessionId/conduct', authenticate, reqStudent, inOrg('course', 'params.examId'), async (req: AuthRequest, res: Response) => {
+router.post('/modules/:examId/sessions/:sessionId/conduct', authenticate, reqStudent, async (req: AuthRequest, res: Response) => {
   try {
-    const { examId: rawExamId, sessionId: rawSessionId } = req.params;
-    const examId = Array.isArray(rawExamId) ? rawExamId[0] : rawExamId;
+    const { examId, sessionId: rawSessionId } = req.params;
     const sessionId = Array.isArray(rawSessionId) ? rawSessionId[0] : rawSessionId;
-
-    // Get course
-    const course = await lmsDB.getCourseById(examId);
-    if (!course) {
-      res.status(404).json({ success: false, error: 'Exam course not found' });
+    const { courseId, schedule, failure } = await resolveCourseExamSchedule(
+      Array.isArray(examId) ? examId[0] : examId, sessionId, orgOf(req));
+    if (failure) {
+      res.status(failure.status).json(failure.body);
       return;
     }
 
-    // Check enrollment
-    const isEnrolled = await lmsDB.isEnrolled(req.user!.userId, course.id);
-    if (!isEnrolled) {
-      res.status(403).json({ success: false, error: 'Not enrolled in this exam' });
-      return;
-    }
-
-    // Get schedule
-    const schedules = await lmsDB.getExamSchedules(course.id);
-    const schedule = schedules.find((s: any) => String(s.id) === sessionId || s.id === sessionId);
-
-    if (!schedule) {
-      res.status(404).json({ success: false, error: 'Session not found' });
-      return;
-    }
-
-    if (schedule.live_enabled) {
+    if (schedule?.live_enabled) {
       const requestedQuiz = z.string().min(1).max(100).safeParse(req.body?.quizId);
       if (!requestedQuiz.success) {
         res.status(400).json({ success: false, error: 'Choose a live quiz.' });
         return;
       }
-      const result = await enterLiveExam({ userId: req.user!.userId, organizationId: orgOf(req) }, course.id, schedule.id, requestedQuiz.data);
+      const conductPage = req.originalUrl.split('?')[0].replace(/^\/api\/exams\/modules\//, '/exams/');
+      if (process.env.LIVE_EXAM_REQUIRE_SEB === 'true' && !(await verifySebRequest(req, courseId, conductPage))) {
+        res.status(403).json({ success: false, code: 'SEB_REQUIRED', error: 'Open the exam in Safe Exam Browser using the approved exam configuration.' });
+        return;
+      }
+      const result = await enterLiveExam({ userId: req.user!.userId, organizationId: orgOf(req) }, courseId, schedule.id, requestedQuiz.data);
       res.setHeader('Cache-Control', 'no-store');
       res.json({ success: true, data: result });
+      return;
+    }
+
+    if (!(await lmsDB.isEnrolled(req.user!.userId, courseId))) {
+      res.status(403).json({ success: false, error: 'Not enrolled in this exam' });
+      return;
+    }
+    if (!schedule) {
+      res.status(404).json({ success: false, error: 'Session not found' });
       return;
     }
 
@@ -762,7 +761,7 @@ router.post('/modules/:examId/sessions/:sessionId/conduct', authenticate, reqStu
     }
 
     // Check if already attempted
-    const existingAttempts = await lmsDB.getQuizAttemptsByUserAndCourse(req.user!.userId, course.id);
+    const existingAttempts = await lmsDB.getQuizAttemptsByUserAndCourse(req.user!.userId, courseId);
     const alreadyAttempted = existingAttempts.length > 0;
 
     if (alreadyAttempted) {

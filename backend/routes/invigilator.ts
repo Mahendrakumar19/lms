@@ -63,7 +63,7 @@ router.get('/centers', async (req: AuthRequest, res: Response) => {
         FROM exam_centers ec
         JOIN exam_shifts es ON es.exam_center_id = ec.id
         JOIN invigilator_assignments ia ON ia.exam_center_id = ec.id AND ia.exam_shift_id = es.id
-        WHERE ia.user_id = $1 AND ec.is_active = true AND es.is_active = true
+        WHERE ia.user_id = $1 AND ia.is_active = true AND ec.is_active = true AND es.is_active = true
         AND es.shift_date >= CURRENT_DATE
         ORDER BY es.shift_date, es.start_time, ec.code
       `, [userId]);
@@ -107,7 +107,7 @@ router.get('/students/:centerId', inOrg('center', 'params.centerId'), inOrg('shi
     // Verify access
     if (userRole !== 'admin') {
       const accessCheck = await query(
-        `SELECT 1 FROM invigilator_assignments WHERE user_id = $1 AND exam_center_id = $2 AND (exam_shift_id = $3 OR $3 IS NULL)`,
+        `SELECT 1 FROM invigilator_assignments WHERE user_id = $1 AND exam_center_id = $2 AND is_active AND (exam_shift_id = $3 OR $3 IS NULL)`,
         [userId, centerId, shiftId || null]
       );
       if (accessCheck.length === 0) {
@@ -127,16 +127,11 @@ router.get('/students/:centerId', inOrg('center', 'params.centerId'), inOrg('shi
         oes.status,
         oes.violation_count as violations,
         oes.last_heartbeat_at as last_seen,
-        COALESCE((
-          SELECT key::int FROM jsonb_object_keys(oes.draft_answers) as key LIMIT 1
-        ), 0) as current_question,
+        answers.count as current_question,
         90 as total_questions,
         CASE
           WHEN oes.status = 'COMPLETED' OR oes.status = 'AUTO_SUBMITTED' THEN 100
-          WHEN oes.status = 'IN_PROGRESS' THEN
-            COALESCE((
-              SELECT key::int FROM jsonb_object_keys(oes.draft_answers) as key LIMIT 1
-            ) * 100 / 90, 0)
+          WHEN oes.status = 'IN_PROGRESS' THEN LEAST(100, answers.count * 100 / 90)
           ELSE 0
         END as progress,
         oes.browser_fingerprint as device_fingerprint,
@@ -152,16 +147,27 @@ router.get('/students/:centerId', inOrg('center', 'params.centerId'), inOrg('shi
       JOIN users u ON u.email = af.email
       JOIN exam_centers ec ON ec.id = ac.exam_center_id
       JOIN exam_shifts es ON es.id = ac.exam_shift_id
+      CROSS JOIN LATERAL (
+        SELECT COUNT(*)::int AS count FROM jsonb_object_keys(
+          CASE WHEN jsonb_typeof(oes.draft_answers) = 'object' THEN oes.draft_answers ELSE '{}'::jsonb END
+        )
+      ) answers
       WHERE ac.exam_center_id = $1
     `;
     const params: any[] = [centerId];
 
+    let filters = '';
     if (shiftId) {
-      sqlQuery += ` AND ac.exam_shift_id = $2`;
+      filters += ` AND ac.exam_shift_id = $2`;
       params.push(shiftId);
     }
+    if (userRole !== 'admin') {
+      params.push(userId);
+      filters += ` AND EXISTS (SELECT 1 FROM invigilator_assignments ia
+        WHERE ia.user_id = $${params.length} AND ia.exam_center_id = ac.exam_center_id AND ia.exam_shift_id = ac.exam_shift_id AND ia.is_active)`;
+    }
 
-    sqlQuery += ` ORDER BY u.full_name`;
+    sqlQuery += `${filters} ORDER BY u.full_name`;
 
     const rows = await query(sqlQuery, params);
     const students = rows.map(row => ({
@@ -172,7 +178,10 @@ router.get('/students/:centerId', inOrg('center', 'params.centerId'), inOrg('shi
       student_roll: row.student_roll,
       center_code: row.center_code,
       shift_name: row.shift_name,
-      status: row.status,
+      status: row.status === 'LOGGED_IN' ? 'checked_in'
+        : row.status === 'IN_PROGRESS' ? (row.violations >= 3 ? 'violation' : 'in_exam')
+        : ['COMPLETED', 'AUTO_SUBMITTED'].includes(row.status) ? 'completed'
+        : ['TERMINATED', 'PAUSED'].includes(row.status) ? 'disconnected' : 'absent',
       violations: row.violations,
       last_seen: row.last_seen,
       current_question: row.current_question,
@@ -184,22 +193,22 @@ router.get('/students/:centerId', inOrg('center', 'params.centerId'), inOrg('shi
       camera_active: row.camera_active,
       microphone_active: row.microphone_active,
       seb_verified: row.seb_verified,
-      warnings: row.warnings || [],
+      warning_count: Number(row.warnings ?? 0),
     }));
 
     // Get stats
     const statsResult = await query(`
       SELECT
-        COUNT(*) as total_allotted,
-        COUNT(*) FILTER (WHERE oes.status = 'LOGGED_IN') as checked_in,
-        COUNT(*) FILTER (WHERE oes.status = 'IN_PROGRESS') as in_exam,
-        COUNT(*) FILTER (WHERE oes.status IN ('COMPLETED', 'AUTO_SUBMITTED')) as completed,
-        COUNT(*) FILTER (WHERE oes.violation_count >= 3) as violations,
-        COUNT(*) FILTER (WHERE oes.status = 'TERMINATED') as disconnected,
-        COUNT(*) FILTER (WHERE oes.status = 'NOT_STARTED') as absent
+        COUNT(*)::int as total_allotted,
+        (COUNT(*) FILTER (WHERE oes.status = 'LOGGED_IN'))::int as checked_in,
+        (COUNT(*) FILTER (WHERE oes.status = 'IN_PROGRESS'))::int as in_exam,
+        (COUNT(*) FILTER (WHERE oes.status IN ('COMPLETED', 'AUTO_SUBMITTED')))::int as completed,
+        (COUNT(*) FILTER (WHERE oes.violation_count >= 3))::int as violations,
+        (COUNT(*) FILTER (WHERE oes.status = 'TERMINATED'))::int as disconnected,
+        (COUNT(*) FILTER (WHERE oes.status = 'NOT_STARTED'))::int as absent
       FROM online_exam_sessions oes
       JOIN admit_cards ac ON ac.id = oes.admit_card_id
-      WHERE ac.exam_center_id = $1 ${shiftId ? 'AND ac.exam_shift_id = $2' : ''}
+      WHERE ac.exam_center_id = $1 ${filters}
     `, params);
 
     const stats = statsResult[0];

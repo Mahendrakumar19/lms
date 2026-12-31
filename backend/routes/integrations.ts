@@ -62,6 +62,11 @@ async function ensureIntegrationsSchema(): Promise<void> {
     )
   `);
   await execute(`CREATE INDEX IF NOT EXISTS idx_org_wh_del_webhook ON org_webhook_deliveries (webhook_id, created_at DESC)`);
+  await execute(`ALTER TABLE org_webhook_deliveries
+    ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS next_attempt_at timestamptz`);
+  await execute(`CREATE INDEX IF NOT EXISTS idx_org_webhook_due ON org_webhook_deliveries(next_attempt_at)
+    WHERE next_attempt_at IS NOT NULL`);
   schemaReady = true;
 }
 
@@ -87,12 +92,21 @@ const AVAILABLE_EVENTS = [
   'webhook.test',
 ] as const;
 
+function allowedDestination(value: string) {
+  try {
+    const url = new URL(value);
+    const origins = (process.env.WEBHOOK_ALLOWED_ORIGINS ?? '').split(',').map(origin => origin.trim());
+    return url.protocol === 'https:' && !url.username && !url.password && origins.includes(url.origin);
+  } catch { return false; }
+}
+
 async function deliverWebhook(
   webhook: { id: string; organization_id: string; url: string; secret: string },
   event: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  delivery: { id: string; attempts: number; timestamp: string }
 ) {
-  const body = JSON.stringify({ event, organizationId: webhook.organization_id, timestamp: new Date().toISOString(), data: payload });
+  const body = JSON.stringify({ event, organizationId: webhook.organization_id, timestamp: delivery.timestamp, data: payload });
   const signature = crypto.createHmac('sha256', webhook.secret).update(body).digest('hex');
 
   let statusCode: number | null = null;
@@ -100,37 +114,41 @@ async function deliverWebhook(
   let success = false;
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
+    if (!allowedDestination(webhook.url)) throw new Error('Webhook destination is not configured in WEBHOOK_ALLOWED_ORIGINS.');
     const res = await fetch(webhook.url, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'X-NGLMS-Event': event,
+        'X-NGLMS-Delivery': delivery.id,
         'X-NGLMS-Signature': `sha256=${signature}`,
       },
       body,
-      signal: controller.signal,
+      signal: AbortSignal.timeout(8000),
     });
-    clearTimeout(timer);
     statusCode = res.status;
-    responseBody = (await res.text().catch(() => '')).slice(0, 1000);
+    await res.body?.cancel().catch(() => {});
     success = res.ok;
   } catch (err: any) {
     responseBody = String(err?.message || err).slice(0, 1000);
   }
 
-  await execute(
-    `INSERT INTO org_webhook_deliveries (id, webhook_id, organization_id, event, payload, status_code, response_body, success)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)`,
-    [uuidv4(), webhook.id, webhook.organization_id, event, JSON.stringify(payload), statusCode, responseBody, success]
-  );
+  const retry = allowedDestination(webhook.url) && !success &&
+    (statusCode === null || statusCode === 408 || statusCode === 429 || statusCode >= 500);
+  const nextAttempt = retry && delivery.attempts < 6
+    ? new Date(Date.now() + 15_000 * 2 ** (delivery.attempts - 1)) : null;
+  const result = await execute(`UPDATE org_webhook_deliveries
+    SET status_code = $3, response_body = $4, success = $5, next_attempt_at = $6
+    WHERE id = $1 AND attempts = $2`,
+    [delivery.id, delivery.attempts, statusCode, responseBody, success, nextAttempt]);
+  if (!result.rowCount) return { statusCode, responseBody, success, nextAttemptAt: nextAttempt };
   await execute(
     `UPDATE org_webhooks SET last_status = $1, last_triggered_at = NOW() WHERE id = $2`,
     [statusCode, webhook.id]
   );
 
-  return { statusCode, responseBody, success };
+  return { statusCode, responseBody, success, nextAttemptAt: nextAttempt };
 }
 
 export async function dispatchOrgWebhook(
@@ -140,17 +158,32 @@ export async function dispatchOrgWebhook(
 ): Promise<void> {
   try {
     await ensureIntegrationsSchema();
-    const hooks = await query<any>(
-      `SELECT id, organization_id, url, secret, events
-       FROM org_webhooks
-       WHERE organization_id = $1 AND is_active = true`,
-      [organizationId]
-    );
-    const matching = hooks.filter((h) => Array.isArray(h.events) && h.events.includes(event));
-    await Promise.allSettled(matching.map((h) => deliverWebhook(h, event, payload)));
+    await execute(`INSERT INTO org_webhook_deliveries (id, webhook_id, organization_id, event, payload, next_attempt_at)
+      SELECT gen_random_uuid()::text, id, organization_id, $2::text, $3::jsonb, NOW()
+      FROM org_webhooks WHERE organization_id = $1 AND is_active = true AND events ? $2::text`,
+    [organizationId, event, JSON.stringify(payload)]);
   } catch (err: any) {
     console.warn('[Webhook] Dispatch failed:', err?.message || err);
   }
+}
+
+export async function workWebhookQueue() {
+  await ensureIntegrationsSchema();
+  await execute(`UPDATE org_webhook_deliveries SET next_attempt_at = NULL
+    WHERE attempts >= 6 AND next_attempt_at <= NOW()`);
+  const jobs = await query(`WITH due AS (
+    SELECT d.id FROM org_webhook_deliveries d JOIN org_webhooks w ON w.id = d.webhook_id
+    WHERE d.next_attempt_at <= NOW() AND d.attempts < 6 AND w.is_active
+    ORDER BY d.next_attempt_at LIMIT 12 FOR UPDATE OF d SKIP LOCKED
+  )
+  UPDATE org_webhook_deliveries d SET attempts = d.attempts + 1, next_attempt_at = NOW() + interval '60 seconds'
+  FROM due, org_webhooks w WHERE due.id = d.id AND w.id = d.webhook_id
+  RETURNING d.*, d.created_at AT TIME ZONE 'UTC' AS issued_at, w.url, w.secret`);
+  await Promise.allSettled(jobs.map(job => deliverWebhook(
+    { id: job.webhook_id, organization_id: job.organization_id, url: job.url, secret: job.secret },
+    job.event, job.payload,
+    { id: job.id, attempts: job.attempts, timestamp: new Date(job.issued_at).toISOString() },
+  )));
 }
 
 router.use(authenticate, requireAdmin);
@@ -378,7 +411,7 @@ router.post('/webhooks', async (req: AuthRequest, res: Response) => {
     await ensureIntegrationsSchema();
     const schema = z.object({
       name: z.string().trim().min(2).max(120),
-      url: z.string().url().refine((u) => u.startsWith('https://') || u.startsWith('http://'), 'URL must be HTTP(S)'),
+      url: z.string().url().refine(allowedDestination, 'Use an HTTPS origin approved by the platform operator.'),
       events: z.array(z.string()).min(1),
     });
     const parsed = schema.safeParse(req.body);
@@ -454,7 +487,14 @@ router.post('/webhooks/:id/test', async (req: AuthRequest, res: Response) => {
       res.status(404).json({ success: false, error: 'Webhook not found.' });
       return;
     }
-    const delivery = await deliverWebhook(hook, 'webhook.test', { message: 'Test event from NG-LMS Integrations Hub' });
+    const payload = { message: 'Test event from NG-LMS Integrations Hub' };
+    const deliveryId = uuidv4();
+    const row = await queryOne(`INSERT INTO org_webhook_deliveries
+      (id, webhook_id, organization_id, event, payload, attempts, next_attempt_at)
+      VALUES ($1, $2, $3, 'webhook.test', $4::jsonb, 1, NOW() + interval '60 seconds')
+      RETURNING created_at AT TIME ZONE 'UTC' AS issued_at`, [deliveryId, hook.id, hook.organization_id, JSON.stringify(payload)]);
+    const delivery = await deliverWebhook(hook, 'webhook.test', payload,
+      { id: deliveryId, attempts: 1, timestamp: new Date(row.issued_at).toISOString() });
     res.json({ success: true, data: delivery });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -466,7 +506,8 @@ router.get('/webhooks/:id/deliveries', async (req: AuthRequest, res: Response) =
     await ensureIntegrationsSchema();
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const rows = await query(
-      `SELECT id, event, status_code AS "statusCode", response_body AS "responseBody", success, created_at AS "createdAt"
+      `SELECT id, event, status_code AS "statusCode", response_body AS "responseBody", success, attempts,
+              next_attempt_at AS "nextAttemptAt", created_at AS "createdAt"
        FROM org_webhook_deliveries
        WHERE webhook_id = $1 AND organization_id = $2
        ORDER BY created_at DESC

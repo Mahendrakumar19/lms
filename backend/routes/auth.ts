@@ -10,13 +10,14 @@ import {
   signRefreshToken,
   verifyRefreshToken,
   generateSessionId,
-  refreshTokenExpiry
+  refreshTokenExpiry,
+  refreshCookieOptions
 } from '../services/jwt';
 import { generateOTP, hashOTP, verifyOTPHash, otpExpiry, MAX_OTP_ATTEMPTS } from '../services/otp';
 import { sendOTPEmail } from '../services/email';
 import { dispatchOrgWebhook } from './integrations';
 import { authDB } from '../dbPostgres';
-import { pool } from '../config/database';
+import { pool, queryOne } from '../config/database';
 import { requireAdmin } from '../middleware/role';
 import { orgOf, loadManagedUser } from '../services/tenant';
 
@@ -68,16 +69,6 @@ const ResetPasswordSchema = z.object({
   newPassword: z.string().min(8)
 });
 
-function cookieOptions() {
-  const isProd = process.env.NODE_ENV === 'production';
-  return {
-    httpOnly: true,
-    secure: isProd,
-    sameSite: isProd ? 'none' as const : 'lax' as const,
-    maxAge: 30 * 24 * 60 * 60 * 1000
-  };
-}
-
 async function issueTokens(res: Response, user: { id: string; email: string; role: string }) {
   const sessionId = generateSessionId();
   const payload = {
@@ -91,7 +82,7 @@ async function issueTokens(res: Response, user: { id: string; email: string; rol
   const refreshToken = signRefreshToken(payload);
 
   await authDB.createSession(user.id, sessionId, refreshToken, refreshTokenExpiry());
-  res.cookie('refreshToken', refreshToken, cookieOptions());
+  res.cookie('refreshToken', refreshToken, refreshCookieOptions());
 
   return { accessToken, sessionId };
 }
@@ -198,6 +189,15 @@ router.post('/login', authLimiter, async (req: Request, res: Response) => {
     const passwordMatch = await bcrypt.compare(password, user.passwordHash);
     if (!passwordMatch) {
       res.status(401).json({ success: false, error: 'Invalid email or password.', code: 'AUTH_001' });
+      return;
+    }
+
+    const organization = await queryOne<{ active: boolean }>(
+      'SELECT is_active AS active FROM organizations WHERE id = $1',
+      [user.organizationId || 'default-org']
+    );
+    if (!organization?.active) {
+      res.status(403).json({ success: false, error: 'Your organization is awaiting approval or has been suspended.', code: 'TENANT_INACTIVE' });
       return;
     }
 

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { lmsApi, fetchWithAuth } from '@/services/api';
+import { API_URL, lmsApi, fetchWithAuth } from '@/services/api';
 import {
   Container,
   Card,
@@ -164,7 +164,7 @@ export default function AdminExamSecurityPage() {
   };
 
   const loadSebConfigs = async () => {
-    const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/exam-security/seb-configs`, {
+    const res = await fetch(`${API_URL}/admin/exam-security/seb-configs`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
     });
     const data = await res.json();
@@ -174,7 +174,7 @@ export default function AdminExamSecurityPage() {
   const loadQuestionPapers = async () => {
     // We need an examId - for now show all via a general endpoint
     // Using the admin exam security route
-    const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/exam-security/question-papers`, {
+    const res = await fetch(`${API_URL}/admin/exam-security/question-papers`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
     });
     const data = await res.json();
@@ -183,7 +183,7 @@ export default function AdminExamSecurityPage() {
 
   const loadProctorLogs = async () => {
     if (!selectedAttemptId) return;
-    const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/exam-security/proctor-logs/${selectedAttemptId}`, {
+    const res = await fetch(`${API_URL}/admin/exam-security/proctor-logs/${selectedAttemptId}`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
     });
     const data = await res.json();
@@ -191,7 +191,7 @@ export default function AdminExamSecurityPage() {
   };
 
   const loadSessions = async () => {
-    const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/exam-security/sessions`, {
+    const res = await fetch(`${API_URL}/admin/exam-security/sessions`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
     });
     const data = await res.json();
@@ -202,7 +202,7 @@ export default function AdminExamSecurityPage() {
     if (!selectedAttemptId) return;
     setVerifying(true);
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/exam-security/proctor-logs/${selectedAttemptId}/verify`, {
+      const res = await fetch(`${API_URL}/admin/exam-security/proctor-logs/${selectedAttemptId}/verify`, {
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
       const data = await res.json();
@@ -214,7 +214,7 @@ export default function AdminExamSecurityPage() {
 
   // SEB Config handlers
   const handleSebSubmit = async () => {
-    const url = editingSeb ? `${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/exam-security/seb-configs/${editingSeb.id}` : `${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/exam-security/seb-configs`;
+    const url = editingSeb ? `${API_URL}/admin/exam-security/seb-configs/${editingSeb.id}` : `${API_URL}/admin/exam-security/seb-configs`;
     const method = editingSeb ? 'PUT' : 'POST';
     try {
       const res = await fetch(url, {
@@ -223,7 +223,26 @@ export default function AdminExamSecurityPage() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${localStorage.getItem('token')}`,
         },
-        body: JSON.stringify(sebForm),
+        body: JSON.stringify({
+          name: sebForm.name,
+          examId: sebForm.exam_id || undefined,
+          centerCode: sebForm.center_code || undefined,
+          browserExamKey: sebForm.browser_exam_key || undefined,
+          allowedDomains: sebForm.allowed_domains,
+          blockedUrls: sebForm.blocked_urls,
+          requireCamera: sebForm.require_camera,
+          requireMic: sebForm.require_mic,
+          forceFullscreen: sebForm.force_fullscreen,
+          disableDevTools: sebForm.disable_dev_tools,
+          disablePrintScreen: sebForm.disable_print_screen,
+          disableClipboard: sebForm.disable_clipboard,
+          disableTaskSwitcher: sebForm.disable_task_switcher,
+          allowReload: sebForm.allow_reload,
+          allowQuit: sebForm.allow_quit,
+          validFrom: sebForm.valid_from || undefined,
+          validUntil: sebForm.valid_until || undefined,
+          isActive: sebForm.is_active,
+        }),
       });
       const data = await res.json();
       if (data.success) {
@@ -242,7 +261,7 @@ export default function AdminExamSecurityPage() {
   const handleDeleteSeb = async (id: string) => {
     if (!confirm('Delete this SEB configuration?')) return;
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/exam-security/seb-configs/${id}`, {
+      const res = await fetch(`${API_URL}/admin/exam-security/seb-configs/${id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
@@ -287,7 +306,7 @@ export default function AdminExamSecurityPage() {
   const handlePaperSubmit = async () => {
     setPaperLoading(true);
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/exam-security/question-papers`, {
+      const res = await fetch(`${API_URL}/admin/exam-security/question-papers`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -312,7 +331,7 @@ export default function AdminExamSecurityPage() {
 
   const handleActivatePaper = async (id: string) => {
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/exam-security/question-papers/${id}/activate`, {
+      const res = await fetch(`${API_URL}/admin/exam-security/question-papers/${id}/activate`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
@@ -376,7 +395,7 @@ export default function AdminExamSecurityPage() {
                 { key: 'name', header: 'Name', render: (row) => <span className="font-medium">{row.name}</span> },
                 { key: 'exam_id', header: 'Exam ID', render: (row) => <span className="text-sm font-mono text-black/60">{row.exam_id || 'Global'}</span> },
                 { key: 'center_code', header: 'Center', render: (row) => <Badge variant="info" size="sm">{row.center_code || 'All'}</Badge> },
-                { key: 'browser_exam_key', header: 'Browser Exam Key', render: (row) => <span className="font-mono text-xs">{row.browser_exam_key || 'Auto-generated'}</span> },
+                { key: 'browser_exam_key', header: 'Browser Exam Key', render: (row) => <span>{row.browser_exam_key ? 'Configured' : 'Missing'}</span> },
                 { key: 'require_camera', header: 'Camera', render: (row) => <Badge variant={row.require_camera ? 'success' : 'danger'} size="sm" dot>{row.require_camera ? 'Required' : 'Optional'}</Badge> },
                 { key: 'force_fullscreen', header: 'Fullscreen', render: (row) => <Badge variant={row.force_fullscreen ? 'success' : 'warning'} size="sm" dot>{row.force_fullscreen ? 'Enforced' : 'Optional'}</Badge> },
                 { key: 'is_active', header: 'Status', render: (row) => <Badge variant={row.is_active ? 'success' : 'default'} size="sm" dot>{row.is_active ? 'Active' : 'Inactive'}</Badge> },
@@ -626,7 +645,9 @@ export default function AdminExamSecurityPage() {
             <Input label="Exam ID (optional)" value={sebForm.exam_id || ''} onChange={(e) => setSebForm({...sebForm, exam_id: e.target.value})} placeholder="UUID of specific exam" />
           </div>
           <Input label="Center Code (optional)" value={sebForm.center_code || ''} onChange={(e) => setSebForm({...sebForm, center_code: e.target.value})} placeholder="e.g., PATNA-01" />
-          <Input label="Browser Exam Key" value={sebForm.browser_exam_key || ''} onChange={(e) => setSebForm({...sebForm, browser_exam_key: e.target.value})} placeholder="Leave empty for auto-generation" />
+          <Input label="Browser Exam Key" type="password" autoComplete="off" value={sebForm.browser_exam_key || ''}
+            onChange={(e) => setSebForm({...sebForm, browser_exam_key: e.target.value})}
+            helperText="Paste the 64-character key from the approved SEB configuration for this client build." />
           <Textarea label="Allowed Domains (JSON array)" value={JSON.stringify(sebForm.allowed_domains || [], null, 2)} onChange={(e) => { try { setSebForm({...sebForm, allowed_domains: JSON.parse(e.target.value) }); } catch {} }} rows={3} />
           <Textarea label="Blocked URLs (JSON array)" value={JSON.stringify(sebForm.blocked_urls || [], null, 2)} onChange={(e) => { try { setSebForm({...sebForm, blocked_urls: JSON.parse(e.target.value) }); } catch {} }} rows={3} />
 

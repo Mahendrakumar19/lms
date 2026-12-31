@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { execute, query, queryOne, withTransaction } from '../config/database';
+import { timed } from '../config/requestTiming';
 
 type Answers = Record<string, string[]>;
 type Candidate = { userId: string; organizationId: string };
@@ -9,7 +10,7 @@ type ProctorEvent = { id: string; kind: string };
 type Question = { id: string; text: string; type: 'MCQ' | 'MSQ' | 'NUMERIC'; options: { id: string; text: string }[]; correct: string[]; marks: number; penalty: number };
 
 export class LiveExamError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public code?: string) { super(message); }
 }
 
 const notFound = () => new LiveExamError(404, 'Live exam attempt is unavailable.');
@@ -65,7 +66,9 @@ export async function enterLiveExam(candidate: Candidate, courseId: string, sche
   const scope = `FROM exam_schedules s JOIN courses c ON c.id = s.course_id
     JOIN live_exam_papers p ON p.schedule_id = s.id AND p.quiz_id = $2
     JOIN enrollments e ON e.course_id = c.id AND e.user_id = $4
+    JOIN users u ON u.id = e.user_id
     WHERE s.id = $1 AND c.id = $3 AND c.is_published AND e.status = 'ACTIVE'
+      AND u.is_active AND COALESCE(u.organization_id, 'default-org') = $5
       AND COALESCE(e.organization_id, 'default-org') = $5 AND COALESCE(c.organization_id, 'default-org') = $5`;
   const result = await execute(`INSERT INTO live_exam_attempts (id,schedule_id,quiz_id,user_id,deadline)
     SELECT $6,s.id,p.quiz_id,e.user_id,LEAST(s.end_date, NOW() + p.duration_minutes * interval '1 minute')
@@ -96,7 +99,7 @@ export async function getLiveExam(id: string, user: Candidate) {
   const questions = expired ? [] : (attempt.questions as Question[]).map(({ correct, ...question }) => question);
   return { attemptId: id, title: attempt.title, instructions: attempt.instructions, questions,
     deadline: attempt.deadline, serverTime: attempt.server_time, answers: attempt.answers,
-    revision: attempt.revision, savedAt: attempt.saved_at };
+    revision: attempt.revision, savedAt: attempt.saved_at, requiresCamera: process.env.LIVE_EXAM_REQUIRE_SEB !== 'true' };
 }
 
 export function validateAnswers(answers: Answers, questions: Question[]) {
@@ -123,10 +126,10 @@ export async function saveLiveExam(id: string, user: Candidate, draft: Draft) {
   return saved;
 }
 
-export async function submitLiveExam(id: string, user: Candidate, draft?: Draft, events: ProctorEvent[] = []) {
+export async function submitLiveExam(id: string, user: Candidate, draft?: Draft, events: ProctorEvent[] = [], receivedAt = new Date()) {
   return withTransaction(async client => {
-    const { rows: [attempt] } = await client.query(`SELECT a.*, p.questions, p.passing_marks, p.show_results,
-      s.course_id, s.is_active, c.is_published, (a.deadline <= clock_timestamp()) AS expired ${owned} FOR UPDATE OF a`, params(id, user));
+    const { rows: [attempt] } = await timed('dbSubmitReadAndLock', () => client.query(`SELECT a.*, p.questions, p.passing_marks, p.show_results,
+      s.course_id, s.is_active, c.is_published, (a.deadline <= $4::timestamptz) AS expired ${owned} FOR UPDATE OF a`, [...params(id, user), receivedAt]));
     if (!attempt) throw notFound();
     if (attempt.result) return attempt.result;
     if (!attempt.is_active || !attempt.is_published) throw new LiveExamError(409, 'This exam session is paused or closed.');
@@ -144,14 +147,18 @@ export async function submitLiveExam(id: string, user: Candidate, draft?: Draft,
     const percentage = totalMarks ? score * 100 / totalMarks : 0;
     const passed = percentage >= attempt.passing_marks;
     const result = { attemptId: id, submitted: true, usedSavedDraft: attempt.expired, ...(attempt.show_results && { score, totalMarks, passed }) };
-    if (events.length) await client.query(`INSERT INTO live_exam_proctor_events (attempt_id,event_id,kind)
+    if (events.length) await timed('dbSubmitEvents', () => client.query(`INSERT INTO live_exam_proctor_events (attempt_id,event_id,kind)
       SELECT $1,event.id,event.kind FROM unnest($2::uuid[],$3::varchar[]) AS event(id,kind) ON CONFLICT DO NOTHING`,
-      [id, events.map(event => event.id), events.map(event => event.kind)]);
-    await client.query(`INSERT INTO quiz_attempts (id,user_id,quiz_id,course_id,exam_schedule_id,score,total_marks,percentage,passed,answers,started_at,completed_at,time_spent_seconds)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW(),GREATEST(0, EXTRACT(EPOCH FROM (LEAST(NOW(),$12::timestamptz)-$11::timestamptz))::int))`,
+      [id, events.map(event => event.id), events.map(event => event.kind)]));
+    await timed('dbSubmitWriteReceipt', () => client.query(`WITH grade AS (
+      INSERT INTO quiz_attempts (id,user_id,quiz_id,course_id,exam_schedule_id,score,total_marks,percentage,passed,answers,started_at,completed_at,time_spent_seconds)
+      VALUES ($1::uuid::text,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW(),GREATEST(0, EXTRACT(EPOCH FROM (LEAST($14::timestamptz,$12::timestamptz)-$11::timestamptz))::int))
+      RETURNING id
+    )
+    UPDATE live_exam_attempts SET completed_at = NOW(), answers = $10, result = $13
+    FROM grade WHERE live_exam_attempts.id = grade.id::uuid`,
       [id, user.userId, attempt.quiz_id, attempt.course_id, attempt.schedule_id, score, totalMarks, percentage, passed,
-        JSON.stringify(answers), attempt.started_at, attempt.deadline]);
-    await client.query(`UPDATE live_exam_attempts SET completed_at = NOW(), answers = $2, result = $3 WHERE id = $1`, [id, JSON.stringify(answers), JSON.stringify(result)]);
+        JSON.stringify(answers), attempt.started_at, attempt.deadline, JSON.stringify(result), receivedAt]));
     return result;
   });
 }

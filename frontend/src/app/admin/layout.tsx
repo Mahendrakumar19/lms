@@ -14,7 +14,6 @@ import {
   BookOpen,
   ShieldCheck,
   Building2,
-  UserCheck,
   Settings,
   ToggleLeft,
   AlertTriangle,
@@ -78,8 +77,6 @@ const navGroups: NavGroup[] = [
     items: [
       { key: 'exams', label: 'Exams', href: '/admin/exams', icon: <ShieldCheck className="w-4 h-4" /> },
       { key: 'exam-security', label: 'Exam Security', href: '/admin/exam-security', icon: <ShieldCheck className="w-4 h-4" /> },
-      { key: 'test-centers', label: 'Test Centers', href: '/admin/test-centers', icon: <Building2 className="w-4 h-4" /> },
-      { key: 'invigilators', label: 'Invigilators', href: '/admin/invigilators', icon: <UserCheck className="w-4 h-4" /> },
     ],
   },
   {

@@ -46,3 +46,13 @@ export function refreshTokenExpiry(): Date {
   d.setDate(d.getDate() + 30);
   return d;
 }
+
+export function refreshCookieOptions() {
+  const production = process.env.NODE_ENV === 'production';
+  return {
+    httpOnly: true,
+    secure: production,
+    sameSite: production ? 'none' as const : 'lax' as const,
+    maxAge: 30 * 24 * 60 * 60 * 1000,
+  };
+}

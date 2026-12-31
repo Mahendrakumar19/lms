@@ -64,7 +64,7 @@ router.get('/result/:attemptId', handle(async req => {
     return await examResult(student(req), attemptId);
   } catch (err) {
     if (!(err instanceof LiveExamError && err.status === 404)) throw err;
-    const quiz = (await lmsDB.getStudentExamResults(req.user!.userId, orgOf(req))).find((result: any) => result.attemptId === attemptId);
+    const [quiz] = await lmsDB.getStudentExamResults(req.user!.userId, orgOf(req), attemptId);
     if (!quiz) throw new LiveExamError(404, 'Result not found.');
     return quiz;
   }

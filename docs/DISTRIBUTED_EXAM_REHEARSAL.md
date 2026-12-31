@@ -1,0 +1,13 @@
+# Distributed exam rehearsal without AWS
+
+Use a dedicated staging server and separate load-generator machines on a private network. Confirm the staging server identity, private HTTPS hostname, generator inventory and authorized access before sending traffic. Keep PostgreSQL, Redis and the staging control endpoints on loopback. If a staging reverse proxy exposes the candidate API, restrict access to the approved generators and forward only candidate API paths.
+
+Start the disposable fixture with `./load-tests/run-local-stage.ps1 -DistributedPilot -Candidates 30000 -DatabaseConnections 48 -PilotMinutes 25`. The fixture binds to `127.0.0.1:55445` and writes the scheduled exam identifiers and synthetic tokens to `.local-exam-staging/distributed-pilot-fixture.json`. Treat the tokens as temporary staging credentials. This command exercises a single API process. A differently sized staging topology needs equivalent API ingress measurements across every backend replica.
+
+Synchronize server and generator clocks and record their offsets before and after the run. Give each generator a unique one-based shard and use distinct candidate subsets. Run `load-tests/live-exam.mjs` on the authorized generators with the same verified staging HTTPS API host, session identifiers, token ordering, and three future release times. The driver uses the same environment variables and shard configuration on private staging. [Driver settings](AWS_STAGING_ACCESS.md)
+
+From the staging server, POST the same epoch-millisecond times as `{ "start": ..., "save": ..., "submit": ... }` to `http://127.0.0.1:55445/__stage/arrival-plan` before releasing traffic. Run a smaller rehearsal first to check clock alignment and generator CPU, connection capacity and network saturation. Allow enough time between releases for the preceding phase to complete, while the exam schedule remains open.
+
+After the shards finish, retrieve `/__stage/arrivals` and `/__stage/reconcile` from the staging server. Require all 30,000 distinct synthetic candidates to arrive in the half-open interval from each release time through the next 1,000 milliseconds. Require successful client receipts, 30,000 starts, saved drafts, submissions and grade rows, and zero deadline fallbacks. The arrival report counts repeated requests separately and classifies each candidate's first arrival as early, on time or late.
+
+Record CPU and RAM per API instance, worker count, PostgreSQL and Redis resources, database pool settings, network throughput, generator settings and achieved arrival counts. Keep settings proportional to the deployment under test. A rehearsal that misses an ingress window cannot establish a server configuration for the first-second target.

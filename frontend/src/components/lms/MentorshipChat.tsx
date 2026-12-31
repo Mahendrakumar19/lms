@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { fetchWithAuth } from '@/services/api';
 
 interface Message {
   id: string;
@@ -15,51 +16,53 @@ export default function MentorshipChat({ courseId, courseTitle }: { courseId: st
   const [messages, setMessages] = useState<Message[]>([]);
   const [newMessage, setNewMessage] = useState('');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [sending, setSending] = useState(false);
   const [user, setUser] = useState<any>(null);
+  const endpoint = `/chats/${encodeURIComponent(courseId)}/messages`;
+
+  const loadMessages = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await fetchWithAuth(endpoint, { signal });
+      if (signal?.aborted) return;
+      const rows: { id: string; user_id: string; full_name: string; role: string; message: string; created_at: string }[] = res.data;
+      setMessages(rows.map(row => ({
+        id: row.id, userId: row.user_id, userName: row.full_name, userRole: row.role,
+        content: row.message, createdAt: row.created_at,
+      })));
+    } catch (failure) {
+      if (!signal?.aborted) setError(failure instanceof Error ? failure.message : 'Could not load discussion.');
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, [endpoint]);
 
   useEffect(() => {
-    // Get user from localStorage
-    const storedUser = localStorage.getItem('user');
-    if (storedUser) {
-      setUser(JSON.parse(storedUser));
-    }
-    loadMessages();
-  }, [courseId]);
-
-  const loadMessages = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`http://localhost:5000/api/chat/messages/${courseId}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      }).then(r => r.json());
-
-      if (res.success && Array.isArray(res.data)) {
-        setMessages(res.data);
-      }
-    } catch (e) {
-      console.error('Failed to load messages', e);
-    } finally {
-      setLoading(false);
-    }
-  };
+    const controller = new AbortController();
+    try { setUser(JSON.parse(localStorage.getItem('user') ?? 'null')); } catch { setUser(null); }
+    setLoading(true);
+    setError('');
+    void loadMessages(controller.signal);
+    return () => controller.abort();
+  }, [loadMessages]);
 
   const sendMessage = async () => {
-    if (!newMessage.trim() || !user) return;
+    const message = newMessage.trim();
+    if (!message || !user || sending) return;
 
+    setSending(true);
+    setError('');
     try {
-      const token = localStorage.getItem('token');
-      await fetch(`http://localhost:5000/api/chat/messages`, {
+      await fetchWithAuth(endpoint, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ courseId, content: newMessage.trim() })
+        body: JSON.stringify({ message }),
       });
-      setNewMessage('');
-      loadMessages();
-    } catch (e) {
-      console.error('Failed to send message', e);
+      setNewMessage(value => value.trim() === message ? '' : value);
+      await loadMessages();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not send message.');
+    } finally {
+      setSending(false);
     }
   };
 
@@ -77,6 +80,7 @@ export default function MentorshipChat({ courseId, courseTitle }: { courseId: st
         <h3 className="font-bold text-black">💬 {courseTitle} - Discussion</h3>
         <span className="text-xs text-black/50">{messages.length} messages</span>
       </div>
+      {error && <p className="border-b border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700" role="alert">{error}</p>}
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {messages.length === 0 ? (
@@ -120,7 +124,7 @@ export default function MentorshipChat({ courseId, courseTitle }: { courseId: st
           />
           <button
             onClick={sendMessage}
-            disabled={!newMessage.trim()}
+            disabled={!newMessage.trim() || !user || sending}
             className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Send

@@ -1,8 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { Socket } from 'socket.io-client';
-import { io } from 'socket.io-client';
+import { fetchWithAuth } from '@/services/api';
 import {
   Container,
   Card,
@@ -60,7 +59,7 @@ interface LiveStudent {
   camera_active: boolean;
   microphone_active: boolean;
   seb_verified: boolean;
-  warnings: string[];
+  warning_count: number;
 }
 
 interface CenterStats {
@@ -80,7 +79,6 @@ export default function InvigilatorDashboard() {
   const handleTabChange = (key: string) => setActiveTab(key as ActiveTab);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [socket, setSocket] = useState<Socket | null>(null);
   const [connected, setConnected] = useState(false);
   const [selectedCenter, setSelectedCenter] = useState<InvigilatorCenter | null>(null);
   const [centers, setCenters] = useState<InvigilatorCenter[]>([]);
@@ -95,126 +93,49 @@ export default function InvigilatorDashboard() {
     absent: 0,
   });
 
-  // Initialize socket connection
   useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
+    const controller = new AbortController();
+    fetchWithAuth('/invigilator/centers', { cache: 'no-store', signal: controller.signal })
+      .then(({ data }: { data: InvigilatorCenter[] }) => {
+        if (controller.signal.aborted) return;
+        setCenters(data);
+        setSelectedCenter(data[0] ?? null);
+      })
+      .catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, []);
 
-    const newSocket = io('http://localhost:5000/admin', {
-      auth: { token },
-      transports: ['websocket'],
-    });
-
-    newSocket.on('connect', () => {
-      console.log('Socket connected:', newSocket.id);
+  const loadStudents = useCallback(async (center: InvigilatorCenter, signal?: AbortSignal) => {
+    try {
+      const query = new URLSearchParams({ shiftId: center.shift.id });
+      const data = await fetchWithAuth(`/invigilator/students/${encodeURIComponent(center.id)}?${query}`, { cache: 'no-store', signal });
+      if (signal?.aborted) return;
+      setStudents(data.data.students);
+      setStats(data.data.stats);
       setConnected(true);
-      // Join the invigilator room
-      newSocket.emit('join:invigilator', { centers: centers.map(c => c.id) });
-    });
-
-    newSocket.on('disconnect', () => {
-      console.log('Socket disconnected');
-      setConnected(false);
-    });
-
-    newSocket.on('student:status_update', (data: LiveStudent) => {
-      updateStudent(data);
-    });
-
-    newSocket.on('student:violation', (data: { session_id: string; violation_type: string; count: number; details: any }) => {
-      handleViolation(data);
-    });
-
-    newSocket.on('student:checkin', (data: LiveStudent) => {
-      updateStudent(data);
-    });
-
-    newSocket.on('exam:progress', (data: { session_id: string; question: number; progress: number }) => {
-      updateProgress(data);
-    });
-
-    newSocket.on('center:stats_update', (data: CenterStats) => {
-      setStats(data);
-    });
-
-    setSocket(newSocket);
-
-    return () => {
-      newSocket.close();
-    };
-  }, [centers]);
-
-  const loadCenters = async () => {
-    try {
-      const res = await fetch('/api/invigilator/centers', {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
-      const data = await res.json();
-      if (data.success) {
-        setCenters(data.data);
-        if (data.data.length > 0 && !selectedCenter) {
-          setSelectedCenter(data.data[0]);
-          loadStudents(data.data[0].id);
-        }
-      }
-    } catch (e: any) {
-      setError(e.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadStudents = useCallback(async (centerId: string) => {
-    try {
-      const res = await fetch(`/api/invigilator/students/${centerId}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
-      });
-      const data = await res.json();
-      if (data.success) {
-        setStudents(data.data.students);
-        setStats(data.data.stats);
-      }
-    } catch (e: any) {
-      console.error('Failed to load students:', e);
+    } catch {
+      if (!signal?.aborted) setConnected(false);
     }
   }, []);
 
-  const updateStudent = (student: LiveStudent) => {
-    setStudents(prev => {
-      const idx = prev.findIndex(s => s.session_id === student.session_id);
-      if (idx >= 0) {
-        const updated = [...prev];
-        updated[idx] = student;
-        return updated;
-      }
-      return [...prev, student];
-    });
-  };
-
-  const handleViolation = (data: { session_id: string; violation_type: string; count: number; details: any }) => {
-    setStudents(prev => prev.map(s =>
-      s.session_id === data.session_id
-        ? { ...s, violations: data.count, status: data.count >= 3 ? 'violation' : s.status, warnings: [...(s.warnings || []), data.violation_type] }
-        : s
-    ));
-    // Show alert for violations
-    const student = students.find(s => s.session_id === data.session_id);
-    if (student) {
-      alert(`⚠️ VIOLATION: ${student.student_name} (${student.student_roll}) - ${data.violation_type} (Count: ${data.count})`);
-    }
-  };
-
-  const updateProgress = (data: { session_id: string; question: number; progress: number }) => {
-    setStudents(prev => prev.map(s =>
-      s.session_id === data.session_id
-        ? { ...s, current_question: data.question, progress: data.progress }
-        : s
-    ));
-  };
+  useEffect(() => {
+    if (!selectedCenter) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    setConnected(false);
+    setStudents([]);
+    setStats({ total_allotted: 0, checked_in: 0, in_exam: 0, completed: 0, violations: 0, disconnected: 0, absent: 0 });
+    const refresh = async () => {
+      if (!document.hidden) await loadStudents(selectedCenter, controller.signal);
+      if (!controller.signal.aborted) timer = setTimeout(refresh, 10000);
+    };
+    void refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [selectedCenter, loadStudents]);
 
   const handleCenterChange = (center: InvigilatorCenter) => {
     setSelectedCenter(center);
-    loadStudents(center.id);
   };
 
   const handleManualCheckin = async (sessionId: string) => {
@@ -225,7 +146,7 @@ export default function InvigilatorDashboard() {
       });
       const data = await res.json();
       if (data.success) {
-        loadStudents(selectedCenter!.id);
+        if (selectedCenter) void loadStudents(selectedCenter);
       }
     } catch (e: any) {
       alert(e.message);
@@ -241,7 +162,7 @@ export default function InvigilatorDashboard() {
       });
       const data = await res.json();
       if (data.success) {
-        loadStudents(selectedCenter!.id);
+        if (selectedCenter) void loadStudents(selectedCenter);
       } else {
         alert(data.error || 'Failed to force submit');
       }
@@ -259,7 +180,7 @@ export default function InvigilatorDashboard() {
       });
       const data = await res.json();
       if (data.success) {
-        loadStudents(selectedCenter!.id);
+        if (selectedCenter) void loadStudents(selectedCenter);
       }
     } catch (e: any) {
       alert(e.message);
@@ -313,7 +234,7 @@ export default function InvigilatorDashboard() {
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2 px-3 py-1.5 bg-white rounded-full">
             <span className={`w-2 h-2 rounded-full ${connected ? 'bg-green-500' : 'bg-red-500'}`} />
-            <span className="text-sm font-medium text-black/70">{connected ? 'Live' : 'Offline'}</span>
+            <span className="text-sm font-medium text-black/70">{connected ? 'Auto-refreshing' : 'Unavailable'}</span>
           </div>
           {selectedCenter && (
             <Badge variant="info" className="text-sm">
@@ -332,8 +253,8 @@ export default function InvigilatorDashboard() {
           <div className="flex flex-wrap gap-2">
             {centers.map(center => (
               <Button
-                key={center.id}
-                variant={selectedCenter?.id === center.id ? 'primary' : 'ghost'}
+                key={`${center.id}:${center.shift.id}`}
+                variant={selectedCenter?.shift.id === center.shift.id ? 'primary' : 'ghost'}
                 size="sm"
                 onClick={() => handleCenterChange(center)}
                 className="whitespace-nowrap"
@@ -394,7 +315,7 @@ export default function InvigilatorDashboard() {
             <Card>
               <h3 className="text-lg font-bold text-black mb-4">Quick Actions</h3>
               <div className="grid grid-cols-2 gap-3">
-                <Button variant="secondary" size="sm" onClick={() => loadStudents(selectedCenter!.id)} disabled={!selectedCenter}>
+                <Button variant="secondary" size="sm" onClick={() => { if (selectedCenter) void loadStudents(selectedCenter); }} disabled={!selectedCenter}>
                   🔄 Refresh Data
                 </Button>
                 <Button variant="primary" size="sm" disabled={!selectedCenter}>
@@ -441,7 +362,7 @@ export default function InvigilatorDashboard() {
                         <Avatar name={student.student_name} size="sm" />
                         <div>
                           <p className="font-medium text-black">{student.student_name}</p>
-                          <p className="text-xs text-black/50">{student.student_roll} • Q{student.current_question}/{student.total_questions}</p>
+                          <p className="text-xs text-black/50">{student.student_roll} • {student.current_question}/{student.total_questions} answered</p>
                         </div>
                       </div>
                       <div className="flex items-center gap-3">
@@ -494,7 +415,7 @@ export default function InvigilatorDashboard() {
               { key: 'progress', header: 'Progress', width: '160px', render: (row) => (
                 <div>
                   <div className="flex justify-between text-xs mb-1">
-                    <span>Q{row.current_question} / {row.total_questions}</span>
+                    <span>{row.current_question} / {row.total_questions} answered</span>
                     <span>{row.progress}%</span>
                   </div>
                   <ProgressBar value={row.progress} size="sm" />
@@ -555,11 +476,7 @@ export default function InvigilatorDashboard() {
                   { key: 'violations', header: 'Count', width: '80px', render: (row) => (
                     <Badge variant={row.violations >= 3 ? 'danger' : 'warning'} size="lg" dot>{row.violations}/3</Badge>
                   )},
-                  { key: 'warnings', header: 'Violation Types', render: (row) => (
-                    <div className="flex flex-wrap gap-1">
-                      {row.warnings?.map((w, i) => <Badge key={i} variant="danger" size="xs">{w}</Badge>)}
-                    </div>
-                  )},
+                  { key: 'warning_count', header: 'Warnings', render: (row) => row.warning_count },
                   { key: 'status', header: 'Status', width: '120px', render: (row) => getStatusBadge(row.status) },
                   { key: 'last_seen', header: 'Last Seen', width: '120px', render: (row) => <span className="font-mono text-sm">{new Date(row.last_seen).toLocaleTimeString()}</span> },
                   { key: 'actions', header: 'Actions', width: '140px', render: (row) => (
@@ -601,7 +518,7 @@ export default function InvigilatorDashboard() {
                 <Badge variant={row.violations >= 3 ? 'danger' : row.violations > 0 ? 'warning' : 'success'} size="sm" dot>{row.violations}/3</Badge>
               )},
               { key: 'progress', header: 'Progress', width: '140px', render: (row) => (
-                <div className="text-sm">Q{row.current_question}/{row.total_questions} ({row.progress}%)</div>
+                <div className="text-sm">{row.current_question}/{row.total_questions} answered ({row.progress}%)</div>
               )},
               { key: 'checkin_time', header: 'Check-in', width: '120px', render: (row) => (
                 <span className="font-mono text-sm">{row.status !== 'absent' ? new Date(row.last_seen).toLocaleTimeString() : '—'}</span>

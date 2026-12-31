@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { Upload, Loader2 } from 'lucide-react';
+import { uploadsApi } from '@/services/api';
 
 interface FileUploadInputProps {
   label: string;
@@ -11,8 +12,6 @@ interface FileUploadInputProps {
   placeholder?: string;
 }
 
-const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api';
-
 export default function FileUploadInput({
   label,
   value,
@@ -21,27 +20,22 @@ export default function FileUploadInput({
   placeholder = 'https://... or upload a file',
 }: FileUploadInputProps) {
   const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState('');
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploading(true);
+    setError('');
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${API_BASE}/uploads`, {
-        method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-        body: fd,
-      });
-      const data = await res.json();
+      const data = await uploadsApi.uploadFile(file);
       const uploadedUrl = data?.url || data?.data?.url || data?.fileUrl;
-      if (uploadedUrl) {
-        onChange(uploadedUrl);
-      }
-    } catch {
+      if (!uploadedUrl) throw new Error('Upload did not return a file URL.');
+      onChange(uploadedUrl);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'File upload failed.');
     } finally {
+      e.target.value = '';
       setUploading(false);
     }
   };
@@ -60,9 +54,10 @@ export default function FileUploadInput({
         <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer transition-colors">
           {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
           {uploading ? 'Uploading...' : 'Upload'}
-          <input type="file" accept={accept} onChange={handleFileChange} className="hidden" />
+          <input type="file" accept={accept} onChange={handleFileChange} disabled={uploading} className="hidden" />
         </label>
       </div>
+      {error && <p className="mt-1 text-xs text-red-700" role="alert">{error}</p>}
     </div>
   );
 }

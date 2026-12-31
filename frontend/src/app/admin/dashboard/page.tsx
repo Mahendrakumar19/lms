@@ -8,12 +8,12 @@ import SystemControls from '@/components/layout/SystemControls';
 import { useAuthStore } from '@/stores/authStore';
 
 const groups = [
-  { title: 'Exam operations', icon: ClipboardCheck, links: [['Exams & scheduling', '/admin/exams'], ['Exam security', '/admin/exam-security'], ['Test centers', '/admin/test-centers'], ['Invigilators', '/admin/invigilators']] },
+  { title: 'Exam operations', icon: ClipboardCheck, links: [['Exams & scheduling', '/admin/exams'], ['Exam security', '/admin/exam-security']] },
   { title: 'People & access', icon: Users, links: [['Users', '/admin/users'], ['Enrollments', '/admin/enrollments'], ['Plans & access', '/admin/plans']] },
-  { title: 'Learning content', icon: BookOpen, links: [['Courses & curriculum', '/admin/courses']] },
-  { title: 'Administration', icon: Settings, links: [['Audit trail', '/admin/audit']] },
+  { title: 'Learning content', icon: BookOpen, links: [['Courses & curriculum', '/admin/courses'], ['Live classes', '/admin/live-classes']] },
+  { title: 'Administration', icon: Settings, links: [['Audit trail', '/admin/audit'], ['Integrations & API', '/admin/integrations']] },
 ];
-const platformLinks = [['Website CMS', '/admin/website'], ['Settings', '/admin/settings'], ['Error logs', '/admin/errors']];
+const platformLinks = [['Organizations', '/admin/organizations'], ['Website CMS', '/admin/website'], ['Settings', '/admin/settings'], ['Error logs', '/admin/errors']];
 
 type Stats = { totalUsers: number; totalCourses: number; enrollments: number; activeUsers24h: number };
 type Health = { database: string; activeExamSessions: number; errors: { unresolved: number }; checkedAt: string };

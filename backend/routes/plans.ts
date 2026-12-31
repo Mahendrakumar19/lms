@@ -4,6 +4,9 @@ import { authenticate, AuthRequest } from '../middleware/auth';
 import { requireAdmin, requireSuperAdmin } from '../middleware/role';
 import { orgOf, loadManagedUser } from '../services/tenant';
 import { v4 as uuidv4 } from 'uuid';
+import { createRecurringCheckout, ensureRecurringBilling, recurringPlan } from '../services/recurringBilling';
+import { requireControl } from '../middleware/systemControls';
+import { razorpay } from '../services/razorpay';
 
 const router = Router();
 
@@ -259,7 +262,7 @@ router.get('/', async (_req, res: Response) => {
        WHERE is_active = true
        ORDER BY sort_order ASC, created_at ASC`
     );
-    res.json({ success: true, data: { plans, featureCatalog: FEATURE_CATALOG } });
+    res.json({ success: true, data: { plans: plans.map(plan => ({ ...plan, recurring: Boolean(recurringPlan(plan.slug)) })), featureCatalog: FEATURE_CATALOG } });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message || 'Failed to fetch plans' });
   }
@@ -274,14 +277,18 @@ router.get('/my-access', authenticate, async (req: AuthRequest, res: Response) =
       `SELECT id, email, full_name as "fullName", role FROM users WHERE id = $1`,
       [userId]
     );
+    await ensureRecurringBilling();
+    const subscription = await queryOne(`SELECT plan_id, status, paid_until AS "paidUntil", provider_id IS NOT NULL AS "hasProvider", cancel_requested AS "cancelRequested"
+      FROM recurring_subscriptions WHERE user_id = $1 AND organization_id = $2 AND status <> 'rejected'
+      ORDER BY (paid_until > NOW()) DESC NULLS LAST, created_at DESC LIMIT 1`, [userId, orgOf(req)]);
     const accessRow = await queryOne<any>(
-      `SELECT upa.plan_id as "planId", upa.custom_features as "customFeatures",
+      `SELECT ap.id as "planId", upa.custom_features as "customFeatures",
               ap.name as "planName", ap.slug as "planSlug", ap.category as "planCategory",
               ap.assigned_role as "planRole", ap.features as "planFeatures"
-       FROM user_plan_access upa
-       LEFT JOIN access_plans ap ON upa.plan_id = ap.id
-       WHERE upa.user_id = $1`,
-      [userId]
+       FROM (SELECT $1::text AS user_id) AS member
+       LEFT JOIN user_plan_access upa ON upa.user_id = member.user_id
+       LEFT JOIN access_plans ap ON ap.id = COALESCE($2::text, upa.plan_id)`,
+      [userId, subscription?.paidUntil && new Date(subscription.paidUntil).getTime() > Date.now() ? subscription.plan_id : null]
     );
 
     const planFeatures: string[] = Array.isArray(accessRow?.planFeatures) ? accessRow.planFeatures : [];
@@ -292,6 +299,7 @@ router.get('/my-access', authenticate, async (req: AuthRequest, res: Response) =
       success: true,
       data: {
         user: userRow,
+        subscription,
         plan: accessRow?.planId
           ? {
               id: accessRow.planId,
@@ -554,14 +562,14 @@ router.put('/admin/users/:userId', authenticate, requireAdmin, async (req: AuthR
 });
 
 // Free plans can activate immediately. Paid plans require confirmed billing.
-router.post('/checkout', authenticate, async (req: AuthRequest, res: Response) => {
+router.post('/checkout', authenticate, requireControl('payments'), async (req: AuthRequest, res: Response) => {
   try {
     await ensurePlanTables();
     const userId = req.user!.userId;
     const { planId, planSlug, paymentMethod } = req.body || {};
 
     const plan = await queryOne<any>(
-      `SELECT id, name, price, assigned_role as "assignedRole", features
+      `SELECT id, slug, name, price, assigned_role as "assignedRole", features
        FROM access_plans
        WHERE (id = $1 OR slug = $2) AND is_active = true
        LIMIT 1`,
@@ -573,7 +581,17 @@ router.post('/checkout', authenticate, async (req: AuthRequest, res: Response) =
       return;
     }
     if (!/^(?:₹\s*)?0(?:\.0+)?$/.test(String(plan.price).trim())) {
-      res.status(409).json({ success: false, error: 'Online billing is unavailable for this plan.', code: 'PLAN_BILLING_REQUIRED' });
+      const providerPlan = recurringPlan(plan.slug);
+      if (!providerPlan) {
+        res.status(409).json({ success: false, error: 'Online billing is unavailable for this plan.', code: 'PLAN_BILLING_REQUIRED' });
+        return;
+      }
+      const checkoutUrl = await createRecurringCheckout(orgOf(req), userId, plan.id, plan.price, providerPlan);
+      if (!checkoutUrl) {
+        res.status(409).json({ success: false, error: 'A subscription is already active or awaiting confirmation.' });
+        return;
+      }
+      res.json({ success: true, data: { checkoutUrl } });
       return;
     }
 
@@ -602,6 +620,27 @@ router.post('/checkout', authenticate, async (req: AuthRequest, res: Response) =
     });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message || 'Checkout failed' });
+  }
+});
+
+router.post('/subscription/cancel', authenticate, async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureRecurringBilling();
+    const subscription = await queryOne(`SELECT id, provider_id, cancel_requested FROM recurring_subscriptions
+      WHERE user_id = $1 AND organization_id = $2 AND provider_id IS NOT NULL
+        AND status IN ('created', 'authenticated', 'active', 'pending', 'halted', 'paused')`,
+    [req.user!.userId, orgOf(req)]);
+    if (!subscription) {
+      res.status(404).json({ success: false, error: 'No subscription is available to cancel.' });
+      return;
+    }
+    if (!subscription.cancel_requested) {
+      await razorpay.subscriptions.cancel(subscription.provider_id, true);
+      await execute('UPDATE recurring_subscriptions SET cancel_requested = true WHERE id = $1', [subscription.id]);
+    }
+    res.json({ success: true });
+  } catch {
+    res.status(502).json({ success: false, error: 'Could not confirm the cancellation with Razorpay.' });
   }
 });
 

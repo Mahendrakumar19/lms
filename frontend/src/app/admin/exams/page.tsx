@@ -254,6 +254,21 @@ export default function AdminExamsPage() {
         </div>
       </header>
 
+      <section className="admin-panel admin-panel-padded border">
+        <h2>Exam delivery</h2>
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          <span className="font-semibold text-slate-900">Online exams</span>
+          <Link href="/admin/exam-security" className="font-medium text-indigo-700 hover:underline">Safe Exam Browser setup</Link>
+        </div>
+        <details className="mt-3">
+          <summary className="w-fit cursor-pointer font-medium text-indigo-700">Offline test centre options</summary>
+          <div className="mt-3 flex flex-wrap gap-4">
+            <Link href="/admin/test-centers" className="text-indigo-700 hover:underline">Centres, shifts and allotment</Link>
+            <Link href="/admin/invigilators" className="text-indigo-700 hover:underline">Invigilator assignments</Link>
+          </div>
+        </details>
+      </section>
+
       {error && <Alert variant="danger">{error}</Alert>}
       {notice && <div role="status"><Alert variant="success">{notice}</Alert></div>}
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">

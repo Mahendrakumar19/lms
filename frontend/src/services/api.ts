@@ -1,4 +1,4 @@
-const API_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api';
+export const API_URL = (process.env.NEXT_PUBLIC_BACKEND_URL || '/api').replace(/\/$/, '');
 export function liveExamSocketUrl() {
   const base = process.env.NEXT_PUBLIC_WS_URL || API_URL;
   const url = new URL(base, window.location.origin);
@@ -19,6 +19,14 @@ export async function fetchWithAuth(endpoint: string, options: RequestInit = {})
     headers.set('Authorization', `Bearer ${token}`);
   }
 
+  if (typeof window !== 'undefined' && (/^\/exams\/live\//.test(endpoint) || /^\/exams\/modules\/[^/]+\/sessions\/[^/]+\/conduct$/.test(endpoint))) {
+    const client = window as Window & { SafeExamBrowser?: { security?: { browserExamKey?: string } } };
+    const proof = client.SafeExamBrowser?.security?.browserExamKey;
+    if (proof && /^[a-f0-9]{64}$/i.test(proof)) {
+      headers.set('X-NGLMS-SEB-Page-Hash', proof);
+    }
+  }
+
   const response = await fetch(`${API_URL}${endpoint}`, {
     ...options,
     headers
@@ -33,6 +41,8 @@ export async function fetchWithAuth(endpoint: string, options: RequestInit = {})
 
 // LMS API - Public/LMS endpoints
 export const lmsApi = {
+  registerOrganization: (data: { kind: 'business' | 'institution'; organizationName: string; slug: string; adminName: string; adminEmail: string; adminPassword: string }) =>
+    fetchWithAuth('/onboarding/register-org', { method: 'POST', credentials: 'include', body: JSON.stringify(data) }),
   // Profile
   getProfile: () => fetchWithAuth('/auth/profile'),
   login: (data: { email: string; password: string }) => fetchWithAuth('/auth/login', { method: 'POST', body: JSON.stringify(data) }),
@@ -328,6 +338,9 @@ export const plansApi = {
   // Public & User
   getPublicPlans: () => fetchWithAuth('/plans'),
   getMyAccess: () => fetchWithAuth('/plans/my-access'),
+  startRecurringCheckout: (planId: string) =>
+    fetchWithAuth('/plans/checkout', { method: 'POST', body: JSON.stringify({ planId }) }),
+  cancelRecurringSubscription: () => fetchWithAuth('/plans/subscription/cancel', { method: 'POST' }),
   selectPlan: (data: { planId?: string; planSlug?: string; customFeatures?: string[] }) =>
     fetchWithAuth('/plans/select', { method: 'POST', body: JSON.stringify(data) }),
 

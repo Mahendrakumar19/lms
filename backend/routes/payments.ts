@@ -9,6 +9,7 @@ import { requireAdmin } from '../middleware/role';
 import { orgOf, belongsToOrg, crossOrg, loadCourseInOrg } from '../services/tenant';
 import { verifyHmacSignature, processVerifiedWebhookEvent } from '../services/razorpayWebhook';
 import { coursePriceInPaise } from '../services/coursePricing';
+import { applyRecurringEvent } from '../services/recurringBilling';
 
 const router = Router();
 
@@ -236,6 +237,10 @@ router.post('/webhook', async (req: AuthRequest & { rawBody?: Buffer }, res: Res
   }
 
   try {
+    if (typeof req.body?.event === 'string' && req.body.event.startsWith('subscription.')) {
+      res.json({ success: true, processed: await applyRecurringEvent(req.body) });
+      return;
+    }
     const result = await processVerifiedWebhookEvent(req.body);
     if (!result.processed && result.reason !== 'EVENT_IGNORED') {
       console.warn('[Webhook] Event not applied:', req.body?.event, result.reason);

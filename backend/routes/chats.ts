@@ -20,9 +20,9 @@ router.get('/:courseId/messages', authenticate, inOrg('course', 'params.courseId
 // POST /api/chats/:courseId/messages - Post a chat message
 router.post('/:courseId/messages', authenticate, inOrg('course', 'params.courseId'), enrolledOrStaff, async (req: AuthRequest, res: Response) => {
   const courseId = res.locals.owner.courseId;
-  const { message } = req.body;
+  const { message } = req.body || {};
 
-  if (!message || !message.trim()) {
+  if (typeof message !== 'string' || !message.trim()) {
     res.status(400).json({ success: false, error: 'Message cannot be empty.' });
     return;
   }

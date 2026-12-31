@@ -112,7 +112,7 @@ router.post('/', authenticate, upload.single('file'), async (req: AuthRequest, r
       return;
     }
 
-    const backendUrl = process.env.BACKEND_URL || 'http://localhost:5000';
+    const backendUrl = (process.env.BACKEND_URL || '').replace(/\/$/, '');
     const fileUrl = `${backendUrl}/uploads/${req.file.filename}`;
 
     res.json({

@@ -1,6 +1,7 @@
 'use client';
 
 import { create } from 'zustand';
+import { API_URL } from '@/services/api';
 
 /**
  * Client-side mirror of the admin-controlled system settings.
@@ -21,12 +22,11 @@ export const useSystemStore = create<SystemState>((set, get) => ({
 
   loadFlags: async () => {
     try {
-      const API_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api';
       const res = await fetch(`${API_URL}/admin/settings/public`, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`System settings returned HTTP ${res.status}`);
       const data = await res.json();
-      if (data.success && data.data) {
-        set({ flags: data.data, loaded: true });
-      }
+      if (!data.success || !data.data) throw new Error('System settings response is unavailable');
+      set({ flags: data.data, loaded: true });
     } catch (e) {
       // Fail open: if settings can't be loaded, don't block the student portal
       console.warn('[System] Failed to load public settings, using defaults', e);

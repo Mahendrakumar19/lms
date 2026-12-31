@@ -22,20 +22,21 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
   const { razorpay } = require('../services/razorpay');
   const app = express();
   app.use(express.json({ verify: (req, _res, bytes) => { req.rawBody = bytes; } }));
-  for (const name of ['payments', 'lms', 'admin', 'quizzes', 'exams', 'plans', 'proctoring', 'auth', 'admissions']) {
+  for (const name of ['payments', 'lms', 'admin', 'quizzes', 'exams', 'plans', 'proctoring', 'auth', 'admissions', 'onboarding', 'integrations', 'chats']) {
     app.use(`/api/${name}`, require(`../routes/${name}`).default);
   }
   await pool.query(`CREATE SCHEMA ${schema}`);
   t.after(async () => {
     try { await pool.query(`DROP SCHEMA ${schema} CASCADE`); } finally { await pool.end(); }
   });
-  for (const table of ['organizations', 'users', 'courses', 'sections', 'lessons', 'enrollments', 'payments', 'quizzes', 'questions', 'quiz_attempts', 'exam_schedules', 'audit_logs']) {
+  for (const table of ['organizations', 'users', 'sessions', 'courses', 'sections', 'lessons', 'enrollments', 'payments', 'quizzes', 'questions', 'quiz_attempts', 'exam_schedules', 'chat_messages']) {
     await pool.query(`CREATE TABLE ${table} (LIKE public.${table} INCLUDING ALL)`);
   }
+  await pool.query(readFileSync(join(__dirname, '../migrations/002_btech_admission_system.sql'), 'utf8'));
   await pool.query(readFileSync(join(__dirname, '../migrations/008_certificates.sql'), 'utf8'));
   await pool.query(readFileSync(join(__dirname, '../migrations/009_scheduled_quiz_attempts.sql'), 'utf8'));
   await pool.query(readFileSync(join(__dirname, '../migrations/010_live_exam_runtime.sql'), 'utf8'));
-  await pool.query(`CREATE TABLE system_settings (LIKE public.system_settings INCLUDING ALL)`);
+  await pool.query(readFileSync(join(__dirname, '../migrations/003_system_control.sql'), 'utf8'));
   await pool.query("INSERT INTO organizations (id, name, slug) VALUES ('alpha', 'Alpha Learning', 'alpha'), ('beta', 'Beta Learning', 'beta')");
 
   const student = randomUUID();
@@ -65,8 +66,8 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}/api`;
 
-  async function request(status, path, { as, method = 'GET', body, signature } = {}) {
-    const headers = { 'Content-Type': 'application/json' };
+  async function request(status, path, { as, method = 'GET', body, signature, sebHeaders } = {}) {
+    const headers = { 'Content-Type': 'application/json', ...sebHeaders };
     if (as) headers.Authorization = `Bearer ${signAccessToken({ userId: as, sessionId: 'regression' })}`;
     if (signature) headers['x-razorpay-signature'] = signature;
     const response = await fetch(`${base}${path}`, { method, headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
@@ -143,6 +144,18 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
     const check = await request(200, `/lms/enrollments/check/${free}`, { as: student });
     assert.equal(check.data.enrolled, false);
     await request(200, '/admin/enrollments', { as: admin, method: 'PATCH', body: { userId: student, courseId: free, status: 'ACTIVE' } });
+  });
+
+  await t.test('course discussion saves text and enforces course access', async () => {
+    const path = `/chats/${free}/messages`;
+    await request(403, path, { as: other });
+    await request(403, `/chats/${paid}/messages`, { as: student, method: 'POST', body: { message: 'Denied' } });
+    await request(400, path, { as: student, method: 'POST', body: { message: { text: 'Invalid' } } });
+    const created = await request(201, path, { as: student, method: 'POST', body: { message: ' Fixture discussion ' } });
+    const listed = await request(200, path, { as: student });
+    assert.equal(listed.data[0].id, created.data.id);
+    assert.equal(listed.data[0].message, 'Fixture discussion');
+    assert.equal(listed.data[0].user_id, student);
   });
 
   await t.test('capture is authenticated, verified and idempotent, with same-tenant refunds', async () => {
@@ -314,11 +327,81 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
     await setStarts(true);
     const [first, resumed] = await Promise.all([start(), start()]);
     assert.equal(first.data.attemptId, resumed.data.attemptId);
+    const slug = `live-course-${randomUUID()}`;
+    await pool.query('UPDATE courses SET slug = $1 WHERE id = $2', [slug, free]);
+    const slugStart = await request(200, `/exams/modules/${slug}/sessions/${schedule.id}/conduct`, {
+      as: student, method: 'POST', body: { quizId: liveQuiz },
+    });
+    assert.equal(slugStart.data.attemptId, first.data.attemptId);
     await setStarts(false);
     assert.equal((await start()).data.attemptId, first.data.attemptId);
     await setStarts(true);
     const id = first.data.attemptId;
     const path = `/exams/live/${id}`;
+    const origin = 'https://exam-staging.example.test';
+    const key = 'a'.repeat(64);
+    const hash = url => createHash('sha256').update(origin + url + key).digest('hex');
+    await pool.query(`CREATE TABLE seb_configs (exam_id text, browser_exam_key text, center_code text,
+      is_active boolean, valid_from timestamptz, valid_until timestamptz)`);
+    await pool.query('INSERT INTO seb_configs (exam_id, browser_exam_key, is_active) VALUES ($1, $2, true)', [free, key]);
+    process.env.LIVE_EXAM_REQUIRE_SEB = 'true';
+    process.env.SEB_PUBLIC_ORIGIN = origin;
+    process.env.SEB_ALLOW_PAGE_PROOF = 'true';
+    try {
+      await start(403);
+      await request(403, path, { as: student });
+      await request(403, `${path}/submit`, { as: student, method: 'POST', body: {}, sebHeaders: {
+        'X-SafeExamBrowser-RequestHash': hash(`/api${path}`),
+      } });
+      await request(200, path, { as: student, sebHeaders: {
+        'X-SafeExamBrowser-RequestHash': hash(`/api${path}`),
+      } });
+      await request(200, path, { as: student, sebHeaders: {
+        'X-NGLMS-SEB-Page-Hash': hash(`/student/exam/attempt/${id}`),
+      } });
+      const entry = `${course}/sessions/${schedule.id}/conduct`;
+      const reentry = await request(200, entry, { as: student, method: 'POST', body: { quizId: liveQuiz }, sebHeaders: {
+        'X-SafeExamBrowser-RequestHash': hash(`/api${entry}`),
+      } });
+      assert.equal(reentry.data.attemptId, id);
+
+      const pilotStudent = randomUUID();
+      await pool.query(`INSERT INTO users (id, full_name, email, password_hash, updated_at, role, organization_id)
+        VALUES ($1, 'SEB pilot', $2, 'fixture', NOW(), 'student', 'alpha')`, [pilotStudent, `${pilotStudent}@example.test`]);
+      await pool.query(`INSERT INTO enrollments (id, user_id, course_id, organization_id, updated_at)
+        VALUES ($1, $2, $3, 'alpha', NOW())`, [randomUUID(), pilotStudent, free]);
+      const begin = { as: pilotStudent, method: 'POST', body: { quizId: liveQuiz } };
+      const wrong = createHash('sha256').update(origin + `/api${entry}` + 'b'.repeat(64)).digest('hex');
+      await request(403, entry, begin);
+      await request(403, entry, { ...begin, sebHeaders: { 'X-SafeExamBrowser-RequestHash': wrong } });
+      const { data: pilot } = await request(200, entry, {
+        ...begin, sebHeaders: { 'X-SafeExamBrowser-RequestHash': hash(`/api${entry}`) },
+      });
+      const pilotPath = `/exams/live/${pilot.attemptId}`;
+      const proof = suffix => ({ 'X-SafeExamBrowser-RequestHash': hash(`/api${pilotPath}${suffix}`) });
+      const { data: paper } = await request(200, pilotPath, { as: pilotStudent, sebHeaders: proof('') });
+      const pilotDraft = { revision: paper.revision, answers: { [paper.questions[0].id]: ['1'] } };
+      await request(403, `${pilotPath}/answers`, { as: pilotStudent, method: 'PUT', body: pilotDraft });
+      const { data: autosave } = await request(200, `${pilotPath}/answers`, {
+        as: pilotStudent, method: 'PUT', body: pilotDraft, sebHeaders: proof('/answers'),
+      });
+      assert.equal(autosave.revision, pilotDraft.revision + 1);
+      const submit = { as: pilotStudent, method: 'POST', body: { draft: { ...pilotDraft, revision: autosave.revision } } };
+      await request(403, `${pilotPath}/submit`, submit);
+      const { data: submitted } = await request(200, `${pilotPath}/submit`, {
+        ...submit, sebHeaders: { 'X-NGLMS-SEB-Page-Hash': hash(`/student/exam/attempt/${pilot.attemptId}`) },
+      });
+      assert.equal(submitted.attemptId, pilot.attemptId);
+      assert.equal(submitted.submitted, true);
+      const { rows: [persisted] } = await pool.query(
+        'SELECT answers FROM quiz_attempts WHERE id = $1', [pilot.attemptId]
+      );
+      assert.deepEqual(persisted.answers, pilotDraft.answers);
+    } finally {
+      delete process.env.LIVE_EXAM_REQUIRE_SEB;
+      delete process.env.SEB_PUBLIC_ORIGIN;
+      delete process.env.SEB_ALLOW_PAGE_PROOF;
+    }
     const opened = await request(200, path, { as: student });
     await request(403, path, { as: other });
     const foreignStudent = randomUUID();
@@ -365,6 +448,25 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
     assert.equal(receipt.data.usedSavedDraft, true);
     assert.equal(receipt.data.score, 1);
     assert.equal((await pool.query('SELECT COUNT(*)::int AS count FROM quiz_attempts WHERE id = $1', [id])).rows[0].count, 1);
+
+    const queuedCandidate = randomUUID();
+    await pool.query(`INSERT INTO users (id, full_name, email, password_hash, updated_at, role, organization_id)
+      VALUES ($1, 'Queued candidate', $2, 'fixture', NOW(), 'student', 'alpha')`,
+    [queuedCandidate, `${queuedCandidate}@example.test`]);
+    await pool.query(`INSERT INTO enrollments (id, user_id, course_id, organization_id, updated_at)
+      VALUES ($1, $2, $3, 'alpha', NOW())`, [randomUUID(), queuedCandidate, free]);
+    const queued = await request(200, `${course}/sessions/${schedule.id}/conduct`, {
+      as: queuedCandidate, method: 'POST', body: { quizId: liveQuiz },
+    });
+    const receivedBeforeDeadline = new Date(Date.now() - 1000);
+    await pool.query(`UPDATE live_exam_attempts
+      SET started_at = NOW() - interval '3 seconds', deadline = NOW() - interval '500 milliseconds'
+      WHERE id = $1`, [queued.data.attemptId]);
+    const { submitLiveExam } = require('../services/liveExam');
+    const queuedReceipt = await submitLiveExam(queued.data.attemptId,
+      { userId: queuedCandidate, organizationId: 'alpha' }, draft, [], receivedBeforeDeadline);
+    assert.equal(queuedReceipt.usedSavedDraft, false);
+    assert.equal(queuedReceipt.score, 1);
 
     const candidates = Array.from({ length: 100 }, () => randomUUID());
     const enrollmentIds = candidates.map(() => randomUUID());
@@ -444,5 +546,114 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
     }
     await pool.query('UPDATE organizations SET is_active = false WHERE id = $1', [organization.id]);
     await request(403, '/admin/organization', { as: organization.adminId });
+  });
+
+  await t.test('organization signup persists business sessions and gates institution access on platform approval', async () => {
+    const path = '/onboarding/register-org';
+    const body = { organizationName: 'Fixture Business', slug: 'fixture-business', adminName: 'Fixture Admin', adminEmail: 'workspace@example.test', adminPassword: 'Fixture-password-2026' };
+    await request(200, '/admin/toggles', { as: platformAdmin, method: 'POST', body: { feature: 'registration', enabled: false } });
+    await request(503, path, { method: 'POST', body });
+    await request(200, '/admin/toggles', { as: platformAdmin, method: 'POST', body: { feature: 'registration', enabled: true } });
+    const response = await fetch(`${base}${path}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 201);
+    assert.match(response.headers.get('set-cookie'), /refreshToken=.*HttpOnly/i);
+    const { data: business } = await response.json();
+    assert.equal(business.pendingApproval, false);
+    assert.ok(business.accessToken);
+    assert.equal(business.refreshToken, undefined);
+    assert.equal((await pool.query('SELECT COUNT(*)::int AS total FROM sessions WHERE user_id = $1', [business.user.id])).rows[0].total, 1);
+    await request(409, path, { method: 'POST', body: { ...body, slug: 'duplicate-email' } });
+    assert.equal((await pool.query("SELECT id FROM organizations WHERE slug = 'duplicate-email'")).rowCount, 0);
+
+    const institutionData = { ...body, kind: 'institution', slug: 'fixture-institution', adminEmail: 'institution@example.test' };
+    const { data: institution } = await request(201, path, { method: 'POST', body: institutionData });
+    assert.equal(institution.pendingApproval, true);
+    assert.equal(institution.accessToken, null);
+    await request(403, '/admin/organization', { as: institution.user.id });
+    const login = { method: 'POST', body: { email: institutionData.adminEmail, password: institutionData.adminPassword } };
+    await request(403, '/auth/login', login);
+    const statusPath = `/admin/organizations/${institution.organization.id}/status`;
+    await request(403, statusPath, { as: admin, method: 'PATCH', body: { isActive: true } });
+    const { data: approved } = await request(200, statusPath, { as: platformAdmin, method: 'PATCH', body: { isActive: true } });
+    assert.equal(approved.pendingApproval, false);
+    await request(200, '/auth/login', login);
+  });
+
+  await t.test('recurring checkout grants access only after a verified matching charge', async () => {
+    const { data: { plans } } = await request(200, '/plans');
+    const plan = plans.find(item => item.period === 'per year');
+    const amount = Number(plan.price.replace(/[₹,]/g, '')) * 100;
+    process.env.RAZORPAY_RECURRING_PLANS = JSON.stringify({ [plan.slug]: { id: 'plan_fixture', cycles: 12 } });
+    const providerOptions = { id: 'sub_fixture', short_url: 'https://rzp.io/i/fixture' };
+    let reference;
+    t.mock.method(razorpay.plans, 'fetch', async () => ({ item: { amount, currency: 'INR' } }));
+    const create = t.mock.method(razorpay.subscriptions, 'create', async options => {
+      reference = options.notes.ng_lms_checkout;
+      return providerOptions;
+    });
+    t.mock.method(razorpay.subscriptions, 'cancel', async () => providerOptions);
+    const checkout = { as: student, method: 'POST', body: { planId: plan.id } };
+    await request(200, '/plans/checkout', checkout);
+    await request(200, '/plans/checkout', checkout);
+    assert.equal(create.mock.callCount(), 1);
+    assert.equal((await request(200, '/plans/my-access', { as: student })).data.subscription.paidUntil, null);
+    const now = Math.floor(Date.now() / 1000);
+    const event = (paid, created = now) => ({
+      event: 'subscription.charged', created_at: created, payload: {
+        subscription: { entity: { id: 'sub_fixture', plan_id: 'plan_fixture', status: 'active', current_end: now + 86400, notes: { ng_lms_checkout: reference } } },
+        payment: { entity: { status: 'captured', currency: 'INR', amount: paid } },
+      },
+    });
+    const send = (payload, code = 200, valid = true) => {
+      const body = JSON.stringify(payload);
+      const signature = valid ? createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET).update(body).digest('hex') : 'invalid';
+      return request(code, '/payments/webhook', { method: 'POST', body, signature });
+    };
+    await send(event(amount), 400, false);
+    await send(event(amount - 1));
+    assert.equal((await request(200, '/plans/my-access', { as: student })).data.subscription.paidUntil, null);
+    await send(event(amount));
+    await send(event(amount));
+    assert.equal((await request(200, '/plans/my-access', { as: student })).data.plan.id, plan.id);
+    assert.equal((await request(200, '/plans/my-access', { as: other })).data.subscription, null);
+    await request(404, '/plans/subscription/cancel', { as: other, method: 'POST' });
+    await request(200, '/plans/subscription/cancel', { as: student, method: 'POST' });
+    assert.equal((await request(200, '/plans/my-access', { as: student })).data.subscription.cancelRequested, true);
+    await pool.query("UPDATE recurring_subscriptions SET paid_until = NOW() - interval '1 second'");
+    assert.notEqual((await request(200, '/plans/my-access', { as: student })).data.plan?.id, plan.id);
+    delete process.env.RAZORPAY_RECURRING_PLANS;
+  });
+
+  await t.test('outbound webhook retries keep the same signed message and are claimed once', async st => {
+    process.env.WEBHOOK_ALLOWED_ORIGINS = 'https://hooks.example.test';
+    const { data: hook } = await request(201, '/integrations/webhooks', {
+      as: admin, method: 'POST', body: { name: 'Fixture hook', url: 'https://hooks.example.test/events', events: ['exam.submitted'] },
+    });
+    const nativeFetch = global.fetch;
+    const calls = [];
+    st.mock.method(global, 'fetch', async (url, options) => {
+      if (url !== 'https://hooks.example.test/events') return nativeFetch(url, options);
+      calls.push(options);
+      return new Response(null, { status: calls.length === 1 ? 503 : 204 });
+    });
+    const { dispatchOrgWebhook, workWebhookQueue } = require('../routes/integrations');
+    await dispatchOrgWebhook('alpha', 'exam.submitted', { fixture: true });
+    await workWebhookQueue();
+    const first = await request(200, `/integrations/webhooks/${hook.id}/deliveries`, { as: admin });
+    assert.equal(first.data[0].statusCode, 503);
+    assert.ok(first.data[0].nextAttemptAt);
+    await pool.query('UPDATE org_webhook_deliveries SET next_attempt_at = NOW() WHERE id = $1', [first.data[0].id]);
+    await Promise.all([workWebhookQueue(), workWebhookQueue()]);
+    const second = await request(200, `/integrations/webhooks/${hook.id}/deliveries`, { as: admin });
+    assert.equal(second.data[0].success, true);
+    assert.equal(second.data[0].attempts, 2);
+    assert.equal(second.data[0].nextAttemptAt, null);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].body, calls[1].body);
+    assert.equal(calls[0].headers['X-NGLMS-Signature'], calls[1].headers['X-NGLMS-Signature']);
+    assert.equal(calls[0].headers['X-NGLMS-Delivery'], calls[1].headers['X-NGLMS-Delivery']);
+    delete process.env.WEBHOOK_ALLOWED_ORIGINS;
   });
 });

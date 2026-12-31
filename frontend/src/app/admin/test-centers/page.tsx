@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
-import { adminApi, fetchWithAuth } from '@/services/api';
+import { API_URL, adminApi, fetchWithAuth } from '@/services/api';
 import {
   Container,
   Card,
@@ -114,7 +114,7 @@ export default function AdminTestCentersPage() {
 
   const loadExams = async () => {
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/exams/modules`, {
+      const res = await fetch(`${API_URL}/exams/modules`, {
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
       const data = await res.json();
@@ -157,7 +157,7 @@ export default function AdminTestCentersPage() {
   };
 
   const loadCenters = async () => {
-    const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admissions/admin/centers/${selectedExamId}`, {
+    const res = await fetch(`${API_URL}/admissions/admin/centers/${selectedExamId}`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
     });
     const data = await res.json();
@@ -165,7 +165,7 @@ export default function AdminTestCentersPage() {
   };
 
   const loadShifts = async () => {
-    const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admissions/admin/shifts/${selectedExamId}`, {
+    const res = await fetch(`${API_URL}/admissions/admin/shifts/${selectedExamId}`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
     });
     const data = await res.json();
@@ -175,8 +175,8 @@ export default function AdminTestCentersPage() {
   // Center handlers
   const handleCenterSubmit = async () => {
     const url = editingCenter
-      ? `${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admissions/admin/centers/${editingCenter.id}`
-      : `${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admissions/admin/centers`;
+      ? `${API_URL}/admissions/admin/centers/${editingCenter.id}`
+      : `${API_URL}/admissions/admin/centers`;
     const method = editingCenter ? 'PUT' : 'POST';
     try {
       const res = await fetch(url, {
@@ -204,7 +204,7 @@ export default function AdminTestCentersPage() {
   const handleDeleteCenter = async (id: string) => {
     if (!confirm('Delete this test center? This cannot be undone.')) return;
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admissions/admin/centers/${id}`, {
+      const res = await fetch(`${API_URL}/admissions/admin/centers/${id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
@@ -245,8 +245,8 @@ export default function AdminTestCentersPage() {
   // Shift handlers
   const handleShiftSubmit = async () => {
     const url = editingShift
-      ? `${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admissions/admin/shifts/${editingShift.id}`
-      : `${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admissions/admin/shifts`;
+      ? `${API_URL}/admissions/admin/shifts/${editingShift.id}`
+      : `${API_URL}/admissions/admin/shifts`;
     const method = editingShift ? 'PUT' : 'POST';
     try {
       const res = await fetch(url, {
@@ -274,7 +274,7 @@ export default function AdminTestCentersPage() {
   const handleDeleteShift = async (id: string) => {
     if (!confirm('Delete this shift?')) return;
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admissions/admin/shifts/${id}`, {
+      const res = await fetch(`${API_URL}/admissions/admin/shifts/${id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
@@ -320,7 +320,7 @@ export default function AdminTestCentersPage() {
       if (allotmentOptions.shiftPreference) params.append('shiftPreference', allotmentOptions.shiftPreference);
       if (allotmentOptions.offlineModeCenters) params.append('offlineModeCenters', allotmentOptions.offlineModeCenters);
 
-      const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admissions/admin/centers/auto-allot/preview?${params.toString()}`, {
+      const res = await fetch(`${API_URL}/admissions/admin/centers/auto-allot/preview?${params.toString()}`, {
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
       const data = await res.json();
@@ -338,7 +338,7 @@ export default function AdminTestCentersPage() {
     if (!confirm('This will generate admit cards for all allotted students. Continue?')) return;
     setAllotting(true);
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admissions/admin/centers/auto-allot`, {
+      const res = await fetch(`${API_URL}/admissions/admin/centers/auto-allot`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -370,7 +370,7 @@ export default function AdminTestCentersPage() {
 
   const handleSettingsUpdate = async (key: string, value: any) => {
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000/api'}/admin/settings/${key}`, {
+      const res = await fetch(`${API_URL}/admin/settings/${key}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',

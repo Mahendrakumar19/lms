@@ -21,7 +21,7 @@ import paymentsRouter from './routes/payments';
 import quizzesRouter from './routes/quizzes';
 import examsRouter from './routes/exams';
 import examBuilderRouter from './routes/examBuilder';
-import integrationsRouter from './routes/integrations';
+import integrationsRouter, { workWebhookQueue } from './routes/integrations';
 import publicApiV1Router from './routes/publicApiV1';
 import dripRouter from './routes/drip';
 import onboardingRouter from './routes/onboarding';
@@ -138,6 +138,11 @@ app.use('/uploads', express.static(uploadsDir, {
   etag: true,
   lastModified: true,
   setHeaders: (res, filePath) => {
+    // Inline previews share the LMS origin. Serve other formats as downloads.
+    if (!/\.(?:avif|bmp|gif|ico|jpe?g|png|webp|m4a|mp3|ogg|wav|mov|mp4|webm|pdf)$/i.test(filePath)) {
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', 'attachment');
+    }
     // Don't cache exam files - they're sensitive
     if (filePath.includes('exam') || filePath.includes('question')) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -362,6 +367,16 @@ async function startServer() {
 
     // Test email connection
     await verifyEmailConnection();
+    if (process.env.WEBHOOK_ALLOWED_ORIGINS?.trim()) {
+      let running = false;
+      setInterval(async () => {
+        if (running) return;
+        running = true;
+        try { await workWebhookQueue(); }
+        catch (error) { console.error('[Webhook] Queue poll failed:', error); }
+        finally { running = false; }
+      }, 5000).unref();
+    }
 
     // Start HTTP server
     httpServer.listen(PORT, () => {

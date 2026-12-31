@@ -4,9 +4,10 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { lmsApi } from '@/services/api';
+import { examCameraError, openExamCamera } from '@/lib/examCamera';
 
 type Details = {
-  session: { title: string; instructions: string; startDate: string; endDate: string; live: boolean };
+  session: { title: string; instructions: string; startDate: string; endDate: string; live: boolean; requiresSeb?: boolean; requiresCamera?: boolean };
   quizzes: { id: string; title: string; questionCount: number }[];
 };
 
@@ -17,6 +18,7 @@ export default function ExamConductPage() {
   const [quizId, setQuizId] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [checkingCamera, setCheckingCamera] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     lmsApi.getLiveExamSession(examId, sessionId, controller.signal).then(({ data }) => {
@@ -31,8 +33,23 @@ export default function ExamConductPage() {
     setBusy(true);
     setError('');
     try {
+      if (details?.session.requiresCamera) {
+        setCheckingCamera(true);
+        try {
+          const camera = await openExamCamera();
+          camera.getTracks().forEach(track => track.stop());
+        } catch (error) {
+          setError(examCameraError(error));
+          setBusy(false);
+          return;
+        } finally {
+          setCheckingCamera(false);
+        }
+      }
       const { data } = await lmsApi.enterLiveExam(examId, sessionId, quizId);
-      router.push(`/student/exam/attempt/${encodeURIComponent(data.attemptId)}`);
+      const attemptUrl = `/student/exam/attempt/${encodeURIComponent(data.attemptId)}`;
+      if (details?.session.requiresSeb) window.location.assign(attemptUrl);
+      else router.push(attemptUrl);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not open the exam.');
       setBusy(false);
@@ -48,13 +65,20 @@ export default function ExamConductPage() {
       <p className="whitespace-pre-line text-sm text-slate-700">{details.session.instructions}</p>
       <p className="text-sm text-slate-600">{new Date(details.session.startDate).toLocaleString()} – {new Date(details.session.endDate).toLocaleString()}</p>
       {details.session.live ? <>
+        {details.session.requiresSeb && <p className="rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-sm">
+          Open the exam using the approved .seb file from your exam organizer.
+          {' '}<a className="text-indigo-700 underline" href="https://safeexambrowser.org/download_en.html" target="_blank" rel="noreferrer">Download Safe Exam Browser</a>
+        </p>}
+        {details.session.requiresCamera && <p className="rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-sm">
+          Allow camera access to start. Keep the camera on and stay in this tab during the exam. Leaving the tab is logged.
+        </p>}
         <label className="block text-sm font-medium">Quiz
           <select value={quizId} onChange={event => setQuizId(event.target.value)} className="ml-3 rounded border p-2" disabled={busy}>
             {details.quizzes.map(quiz => <option value={quiz.id} key={quiz.id}>{quiz.title} · {quiz.questionCount} questions</option>)}
           </select>
         </label>
         <button type="button" disabled={busy || !quizId} onClick={() => void enter()} className="rounded-lg bg-blue-700 px-4 py-2 text-white disabled:opacity-50">
-          {busy ? 'Opening…' : 'Start or resume'}
+          {checkingCamera ? 'Checking camera…' : busy ? 'Opening…' : 'Start or resume'}
         </button>
       </> : <Link className="text-blue-700 underline" href={`/student/exams/${encodeURIComponent(examId)}`}>Open exam module</Link>}
     </>}

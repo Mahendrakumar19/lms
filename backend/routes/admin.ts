@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import { ensureOrgBrandingColumns } from '../services/organizationBranding';
 import { getEmailUsageStats } from '../services/email';
 import { z } from 'zod';
 import { v4 as uuidv4 } from 'uuid';
@@ -129,21 +130,13 @@ router.post('/organizations', requireSuperAdmin, async (req: AuthRequest, res: R
   }
 });
 
-let orgBrandingReady = false;
-async function ensureOrgBrandingColumns(): Promise<void> {
-  if (orgBrandingReady) return;
-  await execute(`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS logo_url TEXT`);
-  await execute(`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS primary_color VARCHAR(20) DEFAULT '#2563EB'`);
-  await execute(`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS support_email VARCHAR(150)`);
-  orgBrandingReady = true;
-}
 
 // GET /api/admin/organizations - Super-admin: list all tenant organizations with usage counts
 router.get('/organizations', requireSuperAdmin, async (_req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     await ensureOrgBrandingColumns();
     const rows = await query(
-      `SELECT o.id, o.name, o.slug, o.is_active AS "isActive",
+      `SELECT o.id, o.name, o.slug, o.is_active AS "isActive", o.onboarding_pending AS "pendingApproval",
               o.logo_url AS "logoUrl", o.primary_color AS "primaryColor", o.support_email AS "supportEmail",
               o.created_at AS "createdAt",
               (SELECT COUNT(*)::int FROM users u WHERE u.organization_id = o.id) AS "userCount",
@@ -169,8 +162,11 @@ router.patch('/organizations/:id/status', requireSuperAdmin, async (req: AuthReq
       res.status(400).json({ success: false, error: 'default-org cannot be suspended.' });
       return;
     }
+    await ensureOrgBrandingColumns();
     const updated = await queryOne(
-      'UPDATE organizations SET is_active = $1 WHERE id = $2 RETURNING id, name, slug, is_active AS "isActive"',
+      `UPDATE organizations SET is_active = $1,
+       onboarding_pending = onboarding_pending AND NOT $1
+       WHERE id = $2 RETURNING id, name, slug, is_active AS "isActive", onboarding_pending AS "pendingApproval"`,
       [isActive, id]
     );
     if (!updated) {
@@ -1321,7 +1317,7 @@ const createSebConfigSchema = z.object({
   allowReload: z.boolean().default(false),
   allowQuit: z.boolean().default(false),
   quitPasswordHash: z.string().optional(),
-  browserExamKey: z.string().optional(),
+  browserExamKey: z.string().trim().regex(/^[a-f0-9]{64}$/i, 'Use the 64-character Browser Exam Key exported by SEB.').optional(),
   allowedDomains: z.array(z.string()).default(['localhost', '127.0.0.1']),
   blockedUrls: z.array(z.string()).default(['*']),
   requireCamera: z.boolean().default(true),
@@ -1374,7 +1370,7 @@ router.get('/exam-security/seb-configs', async (req: AuthRequest, res: Response)
     const examId = req.query.examId as string | undefined;
     const centerCode = req.query.centerCode as string | undefined;
     const configs = await examSecurityDB.getSebConfigs(examId, centerCode, orgOf(req));
-    res.json({ success: true, data: configs });
+    res.json({ success: true, data: configs.filter(config => config.exam_id || req.user?.isSuperAdmin) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1399,14 +1395,20 @@ router.get('/exam-security/seb-configs/:id', sebConfigInOrg, async (req: AuthReq
 router.put('/exam-security/seb-configs/:id', sebConfigInOrg, inOrg('course', 'body.examId', { optional: true }), async (req: AuthRequest, res: Response) => {
   try {
     const id = param(req.params.id);
-    await examSecurityDB.updateSebConfig(id, req.body);
+    const parsed = createSebConfigSchema.partial().safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: parsed.error.issues[0].message });
+      return;
+    }
+    const updates = Object.fromEntries(Object.entries(parsed.data).filter(([key]) => Object.prototype.hasOwnProperty.call(req.body, key)));
+    await examSecurityDB.updateSebConfig(id, updates);
     await systemDB.logAudit({
       actorId: req.user?.userId || 'admin',
       actorEmail: req.user?.email,
       action: 'SEB_CONFIG_UPDATED',
       entityType: 'seb_config',
       entityId: id,
-      newValue: req.body,
+      newValue: { updatedFields: Object.keys(updates) },
       ipAddress: req.ip
     });
     res.json({ success: true, message: 'SEB config updated' });

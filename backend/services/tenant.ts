@@ -158,6 +158,16 @@ export async function checkOwner(
   return { owner };
 }
 
+export async function resolveCourseExamSchedule(courseKey: string, scheduleId: string, organizationId: string) {
+  const row = await queryOne(`SELECT owner."courseId" AS "resolvedCourseId", owner."organizationId" AS "resolvedOrganizationId", s.*
+    FROM (${COURSE_SQL}) owner LEFT JOIN exam_schedules s ON s.course_id = owner."courseId" AND s.id = $2`,
+  [courseKey, scheduleId]);
+  if (!row) return { failure: fail(404, 'Course not found', 'NOT_FOUND') };
+  const { resolvedCourseId, resolvedOrganizationId, ...schedule } = row;
+  if (resolvedOrganizationId !== organizationId) return { failure: crossOrg() };
+  return { courseId: resolvedCourseId as string, schedule: schedule.id ? schedule : null };
+}
+
 type Source = `params.${string}` | `body.${string}` | `query.${string}`;
 
 const read = (req: AuthRequest, source: Source): unknown => {

@@ -19,6 +19,7 @@ const nextConfig: NextConfig = {
   async rewrites() {
     return [
       { source: "/api/:path*", destination: `${BACKEND_URL}/api/:path*` },
+      { source: "/uploads/:path*", destination: `${BACKEND_URL}/uploads/:path*` },
       // Realtime push (socket.io) goes through the same origin too: in
       // production only this web server is reachable, never the backend's
       // own port. socket.io starts with long-polling, which proxies fine.

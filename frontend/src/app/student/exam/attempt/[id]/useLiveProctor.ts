@@ -3,16 +3,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { liveExamSocketUrl, lmsApi } from '@/services/api';
+import { examCameraError, openExamCamera } from '@/lib/examCamera';
 
 type Event = { id: string; kind: 'tab_hidden' | 'camera_disabled' | 'camera_restored' };
 
-export function useLiveProctor(id: string, active: boolean) {
+export function useLiveProctor(id: string, active: boolean, requiresCamera: boolean) {
   const [status, setStatus] = useState<'connecting' | 'connected' | 'reconnecting'>('connecting');
+  const [cameraStatus, setCameraStatus] = useState<'idle' | 'checking' | 'live' | 'off'>('idle');
   const [cameraError, setCameraError] = useState('');
+  const [tabLeaves, setTabLeaves] = useState(0);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
   const events = useRef<Event[]>([]);
   const mounted = useRef(false);
+  const cameraRequest = useRef<AbortController | null>(null);
   const key = `exam-presence:${id}`;
 
   const store = useCallback(() => {
@@ -67,7 +71,12 @@ export function useLiveProctor(id: string, active: boolean) {
       void heartbeat();
     };
     const visibility = () => {
-      if (document.hidden) record('tab_hidden');
+      if (document.hidden) {
+        record('tab_hidden');
+        setTabLeaves(count => count + 1);
+      } else if (events.current.length) {
+        void heartbeat();
+      }
     };
     socket.on('connect', () => { setStatus('connected'); void heartbeat(); });
     socket.on('disconnect', recover);
@@ -84,29 +93,62 @@ export function useLiveProctor(id: string, active: boolean) {
       socket.disconnect();
       window.removeEventListener('online', heartbeat);
       document.removeEventListener('visibilitychange', visibility);
-      stream.current?.getTracks().forEach(track => track.stop());
+      cameraRequest.current?.abort();
+      cameraRequest.current = null;
+      const previous = stream.current;
       stream.current = null;
+      previous?.getTracks().forEach(track => track.stop());
+      if (video.current) video.current.srcObject = null;
     };
   }, [active, id, key, record, store]);
 
-  async function startCamera() {
+  const startCamera = useCallback(async () => {
+    if (!mounted.current || cameraRequest.current) return;
+    const request = new AbortController();
+    cameraRequest.current = request;
+    setCameraStatus('checking');
+    setCameraError('');
     try {
-      const next = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-      if (!mounted.current) { next.getTracks().forEach(track => track.stop()); return; }
-      stream.current?.getTracks().forEach(track => track.stop());
+      const next = await openExamCamera();
+      if (request.signal.aborted) { next.getTracks().forEach(track => track.stop()); return; }
+      const previous = stream.current;
       stream.current = next;
+      previous?.getTracks().forEach(track => track.stop());
       if (video.current) video.current.srcObject = next;
-      next.getVideoTracks().forEach(track => track.addEventListener('ended', () => {
-        record('camera_disabled');
-        setCameraError('Camera disconnected. Reconnect it to restore your preview.');
-      }, { once: true }));
-      record('camera_restored');
-      setCameraError('');
-    } catch {
+      const tracks = next.getVideoTracks();
+      let wasLive: boolean | undefined;
+      const refreshCamera = () => {
+        if (stream.current !== next) return;
+        const live = tracks.some(track => track.readyState === 'live' && track.enabled && !track.muted);
+        if (live === wasLive) return;
+        wasLive = live;
+        record(live ? 'camera_restored' : 'camera_disabled');
+        setCameraStatus(live ? 'live' : 'off');
+        setCameraError(live ? '' : 'Camera feed interrupted. Reconnect your camera to continue editing.');
+      };
+      for (const track of tracks) {
+        track.addEventListener('ended', refreshCamera);
+        track.addEventListener('mute', refreshCamera);
+        track.addEventListener('unmute', refreshCamera);
+      }
+      refreshCamera();
+    } catch (error) {
+      if (request.signal.aborted) return;
+      const previous = stream.current;
+      stream.current = null;
+      previous?.getTracks().forEach(track => track.stop());
+      if (video.current) video.current.srcObject = null;
       record('camera_disabled');
-      setCameraError('Camera access is unavailable. Check browser permissions.');
+      setCameraStatus('off');
+      setCameraError(examCameraError(error));
+    } finally {
+      if (cameraRequest.current === request) cameraRequest.current = null;
     }
-  }
+  }, [record]);
 
-  return { status, cameraError, video, startCamera, pendingEvents };
+  useEffect(() => {
+    if (active && requiresCamera) void startCamera();
+  }, [active, requiresCamera, startCamera]);
+
+  return { status, cameraStatus, cameraError, tabLeaves, video, startCamera, pendingEvents };
 }

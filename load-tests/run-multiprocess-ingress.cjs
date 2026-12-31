@@ -1,0 +1,119 @@
+// Start a fresh -DistributedPilot stage and build local-burst.go to
+// .local-exam-staging/local-multi-burst.exe before running this coordinator.
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { readFileSync, writeFileSync } = require('node:fs');
+const { cpus, freemem, totalmem } = require('node:os');
+const { join } = require('node:path');
+const { setTimeout: sleep } = require('node:timers/promises');
+
+const work = join(__dirname, '../.local-exam-staging');
+const base = 'http://127.0.0.1:55445';
+const fixture = JSON.parse(readFileSync(join(work, 'distributed-pilot-fixture.json')));
+assert.equal(fixture.base, base);
+assert(fixture.tokens.length > 0 && fixture.tokens.length <= 30000);
+assert.equal(new Set(fixture.tokens).size, fixture.tokens.length);
+assert(Date.now() - Date.parse(fixture.seededAt) < 5 * 60 * 1000, 'Use a fresh fixture');
+const executable = join(work, 'local-multi-burst.exe');
+const generators = Number(process.env.NG_LMS_MULTI_GENERATORS || 2);
+const connections = Number(process.env.NG_LMS_MULTI_CONNECTIONS || 1024);
+const openLoop = process.env.EXAM_LOCAL_OPEN_LOOP !== '0';
+assert(Number.isInteger(generators) && generators >= 2 && generators <= Math.min(8, fixture.tokens.length));
+assert(Number.isInteger(connections) && connections >= 1 && connections <= 4096 && generators * connections <= 8192);
+const independent = Array.isArray(fixture.attemptIds);
+const submitOnly = process.env.EXAM_LOCAL_SUBMIT_ONLY === '1';
+assert(!submitOnly || independent);
+const timestamp = Date.now();
+const filename = name => join(work, 'multi-ingress-' + timestamp + '-' + name);
+const reportName = process.env.NG_LMS_MULTI_REPORT_NAME ?? 'desktop-exam-multiprocess-ingress.json';
+assert.match(reportName, /^[a-z0-9-]+\.json$/i);
+
+async function control(path, method = 'GET', data) {
+  const response = await fetch(base + '/__stage/' + path, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: data === undefined ? undefined : JSON.stringify(data),
+    signal: AbortSignal.timeout(30000),
+  });
+  assert(response.ok, path + ' returned ' + response.status);
+  if (response.status !== 204) return response.json();
+}
+
+async function run() {
+  const start = Date.now() + 40000;
+  const saveToSubmit = Number(process.env.NG_LMS_SAVE_TO_SUBMIT_MS || 85000);
+  assert(Number.isSafeInteger(saveToSubmit) && saveToSubmit >= 10000 && saveToSubmit <= 180000);
+  const plan = independent ? { start, open: start + 10000, save: start + 20000, submit: start + 20000 + saveToSubmit }
+    : { start, open: start + 95000, save: start + 190000, submit: start + 285000 };
+  const planFile = filename('plan.json');
+  writeFileSync(planFile, JSON.stringify(plan));
+  await control('arrival-plan', 'POST', plan);
+  await control('begin', 'POST');
+  const children = new Set();
+  const initialFree = freemem();
+  let minimumFree = initialFree;
+  let lowSamples = 0;
+  let memoryGuardTripped = false;
+  const samples = setInterval(() => {
+    const free = freemem();
+    minimumFree = Math.min(minimumFree, free);
+    lowSamples = free < 350 * 1024 * 1024 ? lowSamples + 1 : 0;
+    if (lowSamples < 3 || memoryGuardTripped) return;
+    memoryGuardTripped = true;
+    for (const child of children) child.kill();
+  }, 1000);
+  console.log(JSON.stringify({ generators, connectionsPerGenerator: connections, candidates: fixture.tokens.length, independent, openLoop, plan }));
+  let outcomes;
+  try {
+    outcomes = await Promise.all(Array.from({ length: generators }, (_, index) => {
+      const lower = Math.floor(index * fixture.tokens.length / generators);
+      const upper = Math.floor((index + 1) * fixture.tokens.length / generators);
+      const input = filename('shard-' + (index + 1) + '.json');
+      const output = filename('shard-' + (index + 1) + '-results.json');
+      writeFileSync(input, JSON.stringify({
+        ...fixture, tokens: fixture.tokens.slice(lower, upper), attemptIds: fixture.attemptIds?.slice(lower, upper),
+      }), { mode: 0o600 });
+      return new Promise((resolve, reject) => {
+        const child = spawn(executable, [input, output], { windowsHide: true, env: {
+          ...process.env, EXAM_LOCAL_BARRIER_FILE: planFile, EXAM_LOCAL_CONNECTIONS: String(connections),
+          EXAM_LOCAL_WARM_LEAD_MS: String(8000 + Math.ceil(connections / 8) * 10 + (generators - 1 - index) * 4000),
+          EXAM_LOCAL_OPEN_LOOP: openLoop ? '1' : '0', EXAM_START_ONLY: '0', GOMAXPROCS: '2',
+        } });
+        const shard = index + 1;
+        children.add(child);
+        child.stdout.on('data', buffer => console.log('Shard ' + shard + ' ' + buffer.toString().trim()));
+        child.stderr.on('data', buffer => console.error('Shard ' + shard + ' ' + buffer.toString().trim()));
+        child.once('error', reject);
+        child.once('exit', (code, signal) => {
+          children.delete(child);
+          resolve({ shard, code, signal, report: code === 0 ? JSON.parse(readFileSync(output)) : null });
+        });
+      });
+    }));
+  } finally {
+    clearInterval(samples);
+    for (const child of children) child.kill();
+  }
+  if (!memoryGuardTripped && outcomes.some(outcome => outcome.code === 0)) await sleep(Math.max(0, plan.submit + 1000 - Date.now()));
+  const arrivals = await control('arrivals');
+  const reconciliation = await control('reconcile');
+  const expected = fixture.tokens.length;
+  const counts = reconciliation.counts;
+  const passedExamFlow = !independent && outcomes.every(({ report }) => report?.phases.length === 4 &&
+    report.phases.every(phase => phase.codes['200'] === report.candidates)) &&
+    ['started', 'saved', 'submitted', 'grade_rows', 'distinct_candidates'].every(key => counts[key] === expected) &&
+    counts.deadline_fallback === 0;
+  const report = {
+    mode: 'Independent generator processes on one Windows PC; loopback staging only',
+    independentPreseededSaveAndSubmit: independent,
+    submitOnly, openLoop,
+    hardware: { cpu: cpus()[0].model.trim(), logicalCpus: cpus().length, ramBytes: totalmem(), initialFree, minimumFree },
+    generators, connectionsPerGenerator: connections, totalConnectionLimit: generators * connections, memoryGuardTripped,
+    arrivals, reconciliation, passedExamFlow, generatorsResults: outcomes,
+  };
+  writeFileSync(join(work, reportName), JSON.stringify(report, null, 2));
+  console.log(JSON.stringify({ arrivals, counts, passedExamFlow, minimumFree, memoryGuardTripped, shardExitCodes: outcomes.map(x => x.code) }));
+  if (memoryGuardTripped || outcomes.some(outcome => outcome.code !== 0) ||
+      (!independent && (!passedExamFlow || !arrivals.passedIngressWindow))) process.exitCode = 2;
+}
+run().catch(error => { console.error(error.message); process.exitCode = 1; });

@@ -46,6 +46,7 @@ type result struct {
 
 type sample struct {
 	Status                int
+	Offered               int64
 	Wire, Ingress, Finish int64
 	TransportError        string
 	ReusedConnection      bool
@@ -86,13 +87,17 @@ func main() {
 	connectionCap := defaultConnectionCap
 	if value := os.Getenv("EXAM_LOCAL_CONNECTIONS"); value != "" {
 		connectionCap, err = strconv.Atoi(value)
-		if err != nil || connectionCap < 1 || connectionCap > 2048 {
-			log.Fatal("EXAM_LOCAL_CONNECTIONS must be an integer between 1 and 2048")
+		if err != nil || connectionCap < 1 || connectionCap > 4096 {
+			log.Fatal("EXAM_LOCAL_CONNECTIONS must be an integer between 1 and 4096")
 		}
 	}
 	var plan phasePlan
 	warmLead := 8 * time.Second
 	planFile := os.Getenv("EXAM_LOCAL_BARRIER_FILE")
+	openLoop := os.Getenv("EXAM_LOCAL_OPEN_LOOP") == "1"
+	if openLoop && planFile == "" {
+		log.Fatal("open-loop load requires the isolated distributed stage and an absolute phase plan")
+	}
 	if planFile != "" {
 		raw, err := os.ReadFile(planFile)
 		if err != nil || json.Unmarshal(raw, &plan) != nil || cfg.Base != "http://127.0.0.1:55445" ||
@@ -188,7 +193,7 @@ func main() {
 		if planFile != "" {
 			release = time.UnixMilli(barriers[index])
 		}
-		stats := measurePhase(client, base.Host, cfg.Base, candidates, phase.Name, phase.Build, phase.Check, connectionCap, release, warmLead)
+		stats := measurePhase(client, base.Host, cfg.Base, candidates, phase.Name, phase.Build, phase.Check, connectionCap, release, warmLead, openLoop && phase.Name != "open")
 		summaries = append(summaries, stats)
 		line, _ := json.Marshal(stats)
 		fmt.Println(string(line))
@@ -225,7 +230,7 @@ func writeReport(path string, data map[string]any) {
 }
 
 func measurePhase(client *http.Client, host, base string, candidates []candidate, name string,
-	build operation, check validator, connectionCap int, release time.Time, warmLead time.Duration) map[string]any {
+	build operation, check validator, connectionCap int, release time.Time, warmLead time.Duration, openLoop bool) map[string]any {
 	var warmCount int
 	var warmError string
 	if client == nil {
@@ -248,8 +253,14 @@ func measurePhase(client *http.Client, host, base string, candidates []candidate
 	if release.IsZero() {
 		release = time.Now()
 	}
-	rows := runPhase(client, base, candidates, build, check, name == "start", connectionCap, release)
+	var rows []sample
+	if openLoop {
+		rows = runOpenLoopPhase(client, base, candidates, build, check, name == "start", release)
+	} else {
+		rows = runPhase(client, base, candidates, build, check, name == "start", connectionCap, release)
+	}
 	stats := summarize(name, rows, time.Since(release))
+	stats["openLoop"] = openLoop
 	if warmCount > 0 {
 		stats["prewarmedConnections"] = warmCount
 	}
@@ -338,18 +349,53 @@ func runPhase(client *http.Client, base string, candidates []candidate, build op
 }
 
 func runCandidate(client *http.Client, base string, candidate *candidate, row *sample, build operation, validate validator, released time.Time, retryStart bool) {
-	*row = sample{Wire: -1, Ingress: -1, Finish: -1}
+	if req := prepareCandidate(base, candidate, row, build); req != nil {
+		sendCandidate(client, req, candidate, row, validate, released, retryStart)
+	}
+}
+
+// Prepare one independent request per eligible candidate. The HTTP transport still
+// enforces the socket budget, so dispatch and API arrivals are measured separately.
+func runOpenLoopPhase(client *http.Client, base string, candidates []candidate, build operation, validate validator, retryStart bool, released time.Time) []sample {
+	rows := make([]sample, len(candidates))
+	var workers sync.WaitGroup
+	gate := make(chan struct{})
+	for index := range candidates {
+		candidate, row := &candidates[index], &rows[index]
+		req := prepareCandidate(base, candidate, row, build)
+		if req == nil {
+			continue
+		}
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			<-gate
+			sendCandidate(client, req, candidate, row, validate, released, retryStart)
+		}()
+	}
+	time.Sleep(time.Until(released))
+	close(gate)
+	workers.Wait()
+	return rows
+}
+
+func prepareCandidate(base string, candidate *candidate, row *sample, build operation) *http.Request {
+	*row = sample{Offered: -1, Wire: -1, Ingress: -1, Finish: -1}
 	if candidate.Failed {
-		return
+		return nil
 	}
 	method, path, body := build(candidate)
 	req, err := http.NewRequest(method, base+path, bytes.NewReader(body))
 	if err != nil {
 		candidate.Failed = true
-		return
+		return nil
 	}
 	req.Header.Set("Authorization", "Bearer "+candidate.Token)
 	req.Header.Set("Content-Type", "application/json")
+	return req
+}
+
+func sendCandidate(client *http.Client, req *http.Request, candidate *candidate, row *sample, validate validator, released time.Time, retryStart bool) {
 	var traceMu sync.Mutex
 	var sent int64 = -1
 	var reused bool
@@ -365,6 +411,7 @@ func runCandidate(client *http.Client, base string, candidate *candidate, row *s
 		}
 	}}
 	traced := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	row.Offered = time.Since(released).Milliseconds()
 	response, err := client.Do(traced)
 	if err != nil {
 		traceMu.Lock()
@@ -436,6 +483,7 @@ func transportError(err error) string {
 }
 
 func summarize(name string, samples []sample, duration time.Duration) map[string]any {
+	offered := make([]int64, 0, len(samples))
 	wire := make([]int64, 0, len(samples))
 	ingress := make([]int64, 0, len(samples))
 	finish := make([]int64, 0, len(samples))
@@ -447,6 +495,7 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 	writtenFailures := 0
 	startRetries := 0
 	inFirstSecond := 0
+	offeredFirstSecond, wroteFirstSecond := 0, 0
 	for _, row := range samples {
 		counts[row.Status]++
 		if row.HTTPError != "" {
@@ -464,8 +513,17 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 				writtenFailures++
 			}
 		}
+		if row.Offered >= 0 {
+			offered = append(offered, row.Offered)
+			if row.Offered < 1000 {
+				offeredFirstSecond++
+			}
+		}
 		if row.Wire >= 0 {
 			wire = append(wire, row.Wire)
+			if row.Wire < 1000 {
+				wroteFirstSecond++
+			}
 		}
 		if row.Ingress >= 0 {
 			ingress = append(ingress, row.Ingress)
@@ -481,6 +539,7 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 		}
 	}
 	return map[string]any{"operation": name, "codes": counts, "arrivedWithin1s": inFirstSecond, "wallMs": duration.Milliseconds(),
+		"offeredWithin1s": offeredFirstSecond, "wroteWithin1s": wroteFirstSecond, "offeredMs": percentiles(offered),
 		"httpErrors": httpErrors, "transportErrors": transportErrors, "reusedConnectionFailures": reusedFailures, "writtenRequestFailures": writtenFailures, "startRetries": startRetries,
 		"dispatchMs": percentiles(wire), "serverArrivalMs": percentiles(ingress), "completedSinceBarrierMs": percentiles(finish),
 		"responseAfterDispatchMs": percentiles(response)}

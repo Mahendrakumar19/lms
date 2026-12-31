@@ -1,13 +1,16 @@
 import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
+import { createSecretKey } from 'node:crypto';
 
 // The fallbacks below are public (they are in the repository), so anyone could forge tokens with them.
 if (process.env.NODE_ENV === 'production' && !(process.env.JWT_ACCESS_SECRET && process.env.JWT_REFRESH_SECRET)) {
   throw new Error('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be set in production');
 }
 
-const ACCESS_SECRET  = process.env.JWT_ACCESS_SECRET  || 'twelve_edu_access_secret_change_in_production_64chars';
-const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'twelve_edu_refresh_secret_change_in_production_64chars';
+// Reuse the parsed HMAC keys for the lifetime of the process. jsonwebtoken
+// otherwise imports the string as a key again for every sign and verify call.
+const ACCESS_SECRET = createSecretKey(Buffer.from(process.env.JWT_ACCESS_SECRET || 'twelve_edu_access_secret_change_in_production_64chars'));
+const REFRESH_SECRET = createSecretKey(Buffer.from(process.env.JWT_REFRESH_SECRET || 'twelve_edu_refresh_secret_change_in_production_64chars'));
 const ACCESS_EXPIRY  = (process.env.JWT_ACCESS_EXPIRY  || '30d') as string;
 const REFRESH_EXPIRY = (process.env.JWT_REFRESH_EXPIRY || '30d') as string;
 

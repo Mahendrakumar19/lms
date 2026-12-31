@@ -9,6 +9,39 @@ import (
 	"time"
 )
 
+func TestOpenLoopOffersAllCandidatesBeforeAnyResponse(t *testing.T) {
+	const count = 20
+	ready := make(chan struct{}, count)
+	releaseResponses := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		ready <- struct{}{}
+		<-releaseResponses
+		fmt.Fprint(w, `{"success":true}`)
+	}))
+	defer server.Close()
+	defer close(releaseResponses)
+	candidates := make([]candidate, count)
+	finished := make(chan []sample, 1)
+	go func() {
+		finished <- runOpenLoopPhase(server.Client(), server.URL, candidates,
+			func(*candidate) (string, string, []byte) { return "POST", "/start", []byte("{}") },
+			func(*candidate, result) bool { return true }, false, time.Now())
+	}()
+	deadline := time.After(5 * time.Second)
+	for range candidates {
+		select {
+		case <-ready:
+		case <-deadline:
+			t.Fatal("response handling blocked new requests from reaching the server")
+		}
+	}
+	select {
+	case <-finished:
+		t.Fatal("phase completed before responses were released")
+	default:
+	}
+}
+
 func TestStartRetriesLostReceiptAndReusesAttempt(t *testing.T) {
 	var calls atomic.Int32
 	var attempts atomic.Int32

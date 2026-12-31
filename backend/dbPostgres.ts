@@ -304,7 +304,7 @@ export const authDB = {
   },
 
   // OTP Management
-  async createOTP(identifier: string, type: string, otpHash: string, purpose: string, expiresAt: Date): Promise<void> {
+  async createOTP(identifier: string, type: string, otpHash: string, purpose: string, expiresAt: Date): Promise<string> {
     const id = uuidv4();
     const now = new Date().toISOString();
     await execute(
@@ -312,16 +312,21 @@ export const authDB = {
        VALUES ($1, $2, $3, $4, $5, $6, 0, $7)`,
       [id, identifier, type, otpHash, purpose, expiresAt.toISOString(), now]
     );
+    return id;
+  },
+
+  async discardUnusedOTP(id: string): Promise<void> {
+    await execute('DELETE FROM otps WHERE id = $1 AND used_at IS NULL', [id]);
   },
 
   async getLatestOTP(identifier: string, type: string, purpose: string): Promise<any | null> {
     return queryOne(
       `SELECT
         id, identifier, type, otp_hash as "otpHash", purpose,
-        expires_at as "expiresAt", attempts,
+        expires_at <= $4 as "isExpired", attempts,
         used_at as "usedAt", created_at as "createdAt"
       FROM otps WHERE identifier = $1 AND type = $2 AND purpose = $3 ORDER BY created_at DESC LIMIT 1`,
-      [identifier, type, purpose]
+      [identifier, type, purpose, new Date().toISOString()]
     );
   },
 
@@ -329,8 +334,11 @@ export const authDB = {
     await execute('UPDATE otps SET attempts = attempts + 1 WHERE id = $1', [id]);
   },
 
-  async markOTPUsed(id: string): Promise<void> {
-    await execute('UPDATE otps SET used_at = $1 WHERE id = $2', [new Date().toISOString(), id]);
+  async markOTPUsed(id: string, maxAttempts: number): Promise<boolean> {
+    const now = new Date().toISOString();
+    const result = await execute(`UPDATE otps SET used_at = $3 WHERE id = $1
+      AND used_at IS NULL AND expires_at > $4 AND attempts < $2`, [id, maxAttempts, now, now]);
+    return result.rowCount === 1;
   },
 
   // Session Management (Redis-backed)

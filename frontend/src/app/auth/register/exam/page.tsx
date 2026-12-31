@@ -246,7 +246,7 @@ function ExamRegistrationPage() {
 
     setLoading(true);
     try {
-      const res = await lmsApi.sendOtp({ identifier: value, type, purpose: 'registration' });
+      const res = await lmsApi.sendOtp({ identifier: value, type, purpose: 'register' });
       if (res.success) {
         setOtpTimers(prev => ({ ...prev, [type]: 300 })); // 5 minutes
         alert(`${type === 'email' ? 'Email' : 'Mobile'} OTP sent successfully!`);
@@ -271,7 +271,7 @@ function ExamRegistrationPage() {
 
     setLoading(true);
     try {
-      const res = await lmsApi.verifyOtp({ identifier: value, otp, type, purpose: 'registration' });
+      const res = await lmsApi.verifyOtp({ identifier: value, otp, type, purpose: 'register' });
       if (res.success) {
         setFormData(prev => ({ ...prev, [`${type}Verified`]: true }));
         alert(`${type === 'email' ? 'Email' : 'Mobile'} verified successfully!`);
@@ -310,22 +310,33 @@ function ExamRegistrationPage() {
         courseId: 'btech-entrance-2025'
       });
       if (res.success && res.data) {
-        // Redirect to Razorpay checkout
+        const order = res.data;
+        if (!order.key || !order.orderId) throw new Error('Checkout is unavailable. Please try again later.');
+        if (typeof window.Razorpay !== 'function') {
+          await new Promise<void>((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+            script.onload = () => resolve();
+            script.onerror = () => { script.remove(); reject(new Error('Could not load Razorpay checkout. Please try again.')); };
+            document.body.appendChild(script);
+          });
+        }
+        if (typeof window.Razorpay !== 'function') throw new Error('Razorpay checkout is unavailable.');
         const options = {
-          key: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || 'rzp_test_key',
-          amount: res.data.amount,
-          currency: 'INR',
+          key: order.key,
+          amount: order.amount,
+          currency: order.currency,
           name: 'BPTPIA B.Tech Entrance',
           description: 'Application Fee',
-          order_id: res.data.orderId,
+          order_id: order.orderId,
           handler: async (response: any) => {
-            // Verify payment
-            const verifyRes = await lmsApi.verifyPayment({
-              razorpayOrderId: res.data.orderId,
-              razorpayPaymentId: response.razorpay_payment_id,
-              razorpaySignature: response.razorpay_signature
-            });
-            if (verifyRes.success) {
+            try {
+              const verifyRes = await lmsApi.verifyPayment({
+                razorpayOrderId: order.orderId,
+                razorpayPaymentId: response.razorpay_payment_id,
+                razorpaySignature: response.razorpay_signature
+              });
+              if (!verifyRes.success) throw new Error('Payment verification failed.');
               setFormData(prev => ({
                 ...prev,
                 paymentId: response.razorpay_payment_id,
@@ -333,8 +344,8 @@ function ExamRegistrationPage() {
               }));
               alert('Payment successful!');
               setCurrentStep(5);
-            } else {
-              alert('Payment verification failed');
+            } catch (failure) {
+              alert(failure instanceof Error ? failure.message : 'Payment verification failed.');
             }
           },
           prefill: {
@@ -345,14 +356,8 @@ function ExamRegistrationPage() {
           theme: { color: '#2563EB' }
         };
 
-        // Load Razorpay script dynamically
-        const script = document.createElement('script');
-        script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-        script.onload = () => {
-          const rzp = new (window as any).Razorpay(options);
-          rzp.open();
-        };
-        document.body.appendChild(script);
+        const checkout = new window.Razorpay(options);
+        checkout.open();
       } else {
         alert(res.error || 'Failed to create payment order');
       }

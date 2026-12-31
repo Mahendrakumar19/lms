@@ -6,6 +6,7 @@ export function liveExamSocketUrl() {
 }
 
 export type Certificate = { id: string; issuedAt: string; learnerName: string; courseTitle: string; organizationName: string };
+type OtpPurpose = 'login' | 'register' | 'reset' | 'verify';
 
 export async function fetchWithAuth(endpoint: string, options: RequestInit = {}) {
   const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
@@ -47,8 +48,8 @@ export const lmsApi = {
   getProfile: () => fetchWithAuth('/auth/profile'),
   login: (data: { email: string; password: string }) => fetchWithAuth('/auth/login', { method: 'POST', body: JSON.stringify(data) }),
   register: (data: any) => fetchWithAuth('/auth/register', { method: 'POST', body: JSON.stringify(data) }),
-  sendOtp: (data: { identifier: string; type: string; purpose?: string }) => fetchWithAuth('/auth/send-otp', { method: 'POST', body: JSON.stringify(data) }),
-  verifyOtp: (data: { identifier: string; otp: string; type: string; purpose?: string }) => fetchWithAuth('/auth/verify-otp', { method: 'POST', body: JSON.stringify(data) }),
+  sendOtp: (data: { identifier: string; type: 'email' | 'mobile'; purpose: OtpPurpose }) => fetchWithAuth('/auth/send-otp', { method: 'POST', body: JSON.stringify(data) }),
+  verifyOtp: (data: { identifier: string; otp: string; type: 'email' | 'mobile'; purpose: OtpPurpose }) => fetchWithAuth('/auth/verify-otp', { method: 'POST', body: JSON.stringify(data) }),
   forgotPassword: ({ email }: { email: string }) => fetchWithAuth('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
   resetPassword: ({ email, otp, newPassword }: { email: string; otp: string; newPassword: string }) => fetchWithAuth('/auth/reset-password', { method: 'POST', body: JSON.stringify({ identifier: email, otp, newPassword }) }),
 

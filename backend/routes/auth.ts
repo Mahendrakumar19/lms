@@ -258,13 +258,16 @@ router.post('/send-otp', otpLimiter, async (req: Request, res: Response) => {
 
     const otp     = generateOTP();
     const otpHash = await hashOTP(otp);
-    await authDB.createOTP(identifier, type, otpHash, purpose, otpExpiry());
+    const otpId = await authDB.createOTP(identifier, type, otpHash, purpose, otpExpiry());
 
     if (type === 'email') {
       try {
-        await sendOTPEmail(identifier, otp, purpose as any);
-      } catch (mailErr: any) {
-        console.warn(`[OTP] Email delivery failed for purpose ${purpose}:`, mailErr?.message || mailErr);
+        await sendOTPEmail(identifier, otp, purpose);
+      } catch {
+        try { await authDB.discardUnusedOTP(otpId); }
+        catch { console.warn('[OTP] Could not discard an undelivered verification code'); }
+        res.status(503).json({ success: false, error: 'Could not send the email code. Please try again.', code: 'OTP_DELIVERY_UNAVAILABLE' });
+        return;
       }
     } else {
       // No SMS provider is connected; the code is printed for local development only.
@@ -301,7 +304,7 @@ router.post('/verify-otp', authLimiter, async (req: Request, res: Response) => {
       return;
     }
 
-    if (new Date() > new Date(record.expiresAt)) {
+    if (record.isExpired) {
       res.status(400).json({ success: false, error: 'OTP expired. Please request a new one.', code: 'AUTH_003' });
       return;
     }
@@ -319,7 +322,10 @@ router.post('/verify-otp', authLimiter, async (req: Request, res: Response) => {
       return;
     }
 
-    await authDB.markOTPUsed(record.id);
+    if (!(await authDB.markOTPUsed(record.id, MAX_OTP_ATTEMPTS))) {
+      res.status(400).json({ success: false, error: 'OTP no longer available. Please request a new one.', code: 'AUTH_003' });
+      return;
+    }
 
     if (purpose === 'verify' && type === 'email') {
       const user = await authDB.findUserByEmail(identifier);
@@ -554,7 +560,7 @@ router.post('/reset-password', authLimiter, async (req: Request, res: Response) 
 
   try {
     const record = await authDB.getLatestOTP(email, 'email', 'reset');
-    if (!record || record.usedAt || new Date() > new Date(record.expiresAt)) {
+    if (!record || record.usedAt || record.isExpired) {
       res.status(400).json({ success: false, error: 'OTP invalid or expired.', code: 'AUTH_003' });
       return;
     }
@@ -566,7 +572,10 @@ router.post('/reset-password', authLimiter, async (req: Request, res: Response) 
       return;
     }
 
-    await authDB.markOTPUsed(record.id);
+    if (!(await authDB.markOTPUsed(record.id, MAX_OTP_ATTEMPTS))) {
+      res.status(400).json({ success: false, error: 'OTP invalid or expired.', code: 'AUTH_003' });
+      return;
+    }
 
     const user = await authDB.findUserByEmail(email);
     if (!user) {

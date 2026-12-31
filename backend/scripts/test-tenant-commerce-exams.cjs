@@ -29,7 +29,7 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
   t.after(async () => {
     try { await pool.query(`DROP SCHEMA ${schema} CASCADE`); } finally { await pool.end(); }
   });
-  for (const table of ['organizations', 'users', 'sessions', 'courses', 'sections', 'lessons', 'enrollments', 'payments', 'quizzes', 'questions', 'quiz_attempts', 'exam_schedules', 'chat_messages']) {
+  for (const table of ['organizations', 'users', 'sessions', 'otps', 'courses', 'sections', 'lessons', 'enrollments', 'payments', 'quizzes', 'questions', 'quiz_attempts', 'exam_schedules', 'chat_messages']) {
     await pool.query(`CREATE TABLE ${table} (LIKE public.${table} INCLUDING ALL)`);
   }
   await pool.query(readFileSync(join(__dirname, '../migrations/002_btech_admission_system.sql'), 'utf8'));
@@ -75,6 +75,45 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
     assert.equal(response.status, status, `${method} ${path} ${JSON.stringify(result)}`);
     return result;
   }
+
+  await t.test('email OTP reflects provider acceptance, preserves a previous code after a failed resend and consumes it once', async st => {
+    const nativeFetch = global.fetch;
+    const oldApiKey = process.env.BREVO_API_KEY;
+    const oldSender = process.env.BREVO_SENDER_EMAIL;
+    process.env.BREVO_API_KEY = 'local-otp-test-key';
+    process.env.BREVO_SENDER_EMAIL = 'sender@example.test';
+    st.after(() => {
+      if (oldApiKey === undefined) delete process.env.BREVO_API_KEY; else process.env.BREVO_API_KEY = oldApiKey;
+      if (oldSender === undefined) delete process.env.BREVO_SENDER_EMAIL; else process.env.BREVO_SENDER_EMAIL = oldSender;
+    });
+    const identifier = `otp-${randomUUID()}@example.test`;
+    const body = { identifier, type: 'email', purpose: 'register' };
+    let deliveries = 0;
+    let deliveredCode = '';
+    st.mock.method(global, 'fetch', async (url, options) => {
+      if (url !== 'https://api.brevo.com/v3/smtp/email') return nativeFetch(url, options);
+      deliveries++;
+      const outgoing = JSON.parse(options.body);
+      assert.equal(outgoing.to[0].email, identifier);
+      assert.equal(outgoing.sender.email, 'sender@example.test');
+      assert(options.signal instanceof AbortSignal);
+      if (deliveries > 1) return new Response('Fixture provider temporarily unavailable', { status: 503 });
+      deliveredCode = Array.from(outgoing.htmlContent.matchAll(/<div[^>]*>(\d)<\/div>/g), match => match[1]).join('');
+      assert(/^\d{6}$/.test(deliveredCode), 'Outgoing email should contain a six-digit code');
+      return new Response(JSON.stringify({ messageId: 'fixture-accepted' }), { status: 201 });
+    });
+    await request(200, '/auth/send-otp', { method: 'POST', body });
+    const failed = await request(503, '/auth/send-otp', { method: 'POST', body });
+    assert.equal(failed.code, 'OTP_DELIVERY_UNAVAILABLE');
+    assert.equal((await pool.query('SELECT COUNT(*)::int AS count FROM otps WHERE identifier=$1', [identifier])).rows[0].count, 1);
+    const pending = await Promise.all(Array.from({ length: 2 }, () => fetch(base + '/auth/verify-otp', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, otp: deliveredCode }),
+    })));
+    const results = await Promise.all(pending.map(response => response.json()));
+    assert.deepEqual(pending.map(response => response.status).sort(), [200, 400],
+      results.map(result => result.error || result.message).join(', '));
+    assert.equal(deliveries, 2);
+  });
 
   await t.test('website drafts preserve both blog collections and publish only the saved revision', async () => {
     const article = { id: 'same-id', title: 'Public article', content: 'First article' };

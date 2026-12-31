@@ -101,6 +101,9 @@ function getTransporter() {
     port: 587,
     secure: false,
     requireTLS: true,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
     auth: {
       user: email,
       pass: password,
@@ -241,6 +244,7 @@ async function sendViaBrevo(
 
   const res = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
+    signal: AbortSignal.timeout(10000),
     headers: {
       'api-key': apiKey,
       'Content-Type': 'application/json',

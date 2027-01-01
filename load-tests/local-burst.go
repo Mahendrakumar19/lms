@@ -117,7 +117,7 @@ func main() {
 	if planFile != "" {
 		raw, err := os.ReadFile(planFile)
 		port, _ := strconv.Atoi(base.Port())
-		if err != nil || json.Unmarshal(raw, &plan) != nil || port < 55445 || port > 55448 ||
+		if err != nil || json.Unmarshal(raw, &plan) != nil || port < 55445 || port > 55450 ||
 			base.RawQuery != "" || base.Fragment != "" ||
 			plan.Start <= time.Now().UnixMilli() || plan.Open <= plan.Start || plan.Save <= plan.Open || plan.Submit <= plan.Save {
 			log.Fatal("multi-process load requires a fresh phase plan for the isolated distributed fixture")
@@ -168,8 +168,19 @@ func main() {
 	entry, _ := json.Marshal(map[string]string{"quizId": cfg.Quiz})
 	start := fmt.Sprintf("/api/exams/modules/%s/sessions/%s/conduct", url.PathEscape(cfg.Course), url.PathEscape(cfg.Schedule))
 	attemptPath := func(c *candidate) string { return "/api/exams/live/" + url.PathEscape(c.Attempt) }
+	makeDraft := func(revision int) []byte {
+		return []byte(fmt.Sprintf(`{"revision":%d,"answers":%s}`, revision, cfg.Answers))
+	}
+	wrapDraft := func(body []byte) []byte {
+		return append(append([]byte(`{"draft":`), body...), '}')
+	}
+	drafts := [2][]byte{makeDraft(0), makeDraft(1)}
+	submissions := [2][]byte{wrapDraft(drafts[0]), wrapDraft(drafts[1])}
 	draft := func(c *candidate) []byte {
-		return []byte(fmt.Sprintf(`{"revision":%d,"answers":%s}`, c.Revision, cfg.Answers))
+		if c.Revision >= 0 && c.Revision < len(drafts) {
+			return drafts[c.Revision]
+		}
+		return makeDraft(c.Revision)
 	}
 	type phase struct {
 		Name  string
@@ -193,7 +204,13 @@ func main() {
 			return true
 		}},
 		{"submit", func(c *candidate) (string, string, []byte) {
-			return "POST", attemptPath(c) + "/submit", append(append([]byte(`{"draft":`), draft(c)...), '}')
+			body := []byte(nil)
+			if c.Revision >= 0 && c.Revision < len(submissions) {
+				body = submissions[c.Revision]
+			} else {
+				body = wrapDraft(makeDraft(c.Revision))
+			}
+			return "POST", attemptPath(c) + "/submit", body
 		}, func(c *candidate, r result) bool { return r.AttemptID == c.Attempt && r.Submitted && !r.Expired }},
 	}
 	var summaries []map[string]any
@@ -257,7 +274,7 @@ func writeReport(path string, data map[string]any) {
 func measurePhase(client *http.Client, host, base string, candidates []candidate, name string,
 	build operation, check validator, connectionCap int, release time.Time, warmLead time.Duration, openLoop bool, depth int) map[string]any {
 	if depth != 1 {
-		return measurePipelinedPhase(host, base, candidates, name, build, check, connectionCap, depth, release, warmLead)
+		return measurePipelinedPhase(host, candidates, name, build, check, connectionCap, depth, release, warmLead)
 	}
 	var warmCount int
 	var warmError string
@@ -300,28 +317,52 @@ func measurePhase(client *http.Client, host, base string, candidates []candidate
 
 type pipelinedRequest struct {
 	method string
-	wire   []byte
+	header []byte
+	body   []byte
 	index  int
+}
+
+func pipelineRequest(host string, c *candidate, build operation, index int) pipelinedRequest {
+	method, path, body := build(c)
+	// All paths and methods come from the synthetic phase builders and the host
+	// has already been checked as loopback. Keep the common body slice shared.
+	header := fmt.Appendf(make([]byte, 0, 512), "%s %s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n",
+		method, path, host, c.Token, len(body))
+	return pipelinedRequest{method, header, body, index}
+}
+
+func packPipelineWave(requests []pipelinedRequest) []byte {
+	size := 0
+	for _, req := range requests {
+		size += len(req.header) + len(req.body)
+	}
+	wire := make([]byte, 0, size)
+	for index := range requests {
+		req := &requests[index]
+		wire = append(wire, req.header...)
+		wire = append(wire, req.body...)
+		req.header, req.body = nil, nil
+	}
+	return wire
 }
 
 // This synthetic transport can put more than one independent HTTP request on
 // the wire per connection. The API still authenticates and handles each request.
-func measurePipelinedPhase(host, base string, candidates []candidate, name string, build operation, check validator,
+func measurePipelinedPhase(host string, candidates []candidate, name string, build operation, check validator,
 	connectionCap, depth int, release time.Time, warmLead time.Duration) map[string]any {
 	time.Sleep(time.Until(release.Add(-warmLead)))
 	rows := make([]sample, len(candidates))
 	requests := make([]pipelinedRequest, 0, len(candidates))
 	for index := range candidates {
-		req := prepareCandidate(base, &candidates[index], &rows[index], build)
-		if req == nil {
+		c := &candidates[index]
+		rows[index] = emptySample()
+		if c.Failed {
 			continue
 		}
-		var wire bytes.Buffer
-		wire.Grow(int(req.ContentLength) + 512)
-		if err := req.Write(&wire); err != nil {
-			log.Fatalf("could not serialize a synthetic request: %v", err)
+		if strings.ContainsAny(c.Token, "\r\n") {
+			log.Fatal("invalid synthetic bearer token")
 		}
-		requests = append(requests, pipelinedRequest{req.Method, wire.Bytes(), index})
+		requests = append(requests, pipelineRequest(host, c, build, index))
 	}
 	warm, err := prewarm(host, min(connectionCap, len(requests)), &net.Dialer{Timeout: 5 * time.Second}, true)
 	count := len(warm)
@@ -346,13 +387,11 @@ func measurePipelinedPhase(host, base string, candidates []candidate, name strin
 		from := shard * len(requests) / count
 		shard++
 		to := shard * len(requests) / count
+		var packed []byte
 		if fullWave {
-			bytesOnSocket := 0
-			for _, request := range requests[from:to] {
-				bytesOnSocket += len(request.wire)
-			}
+			packed = packPipelineWave(requests[from:to])
 			// Queue the initial write in the local kernel without reserving an unbounded buffer.
-			if err := conn.(*net.TCPConn).SetWriteBuffer(min(bytesOnSocket, 256*1024)); err != nil {
+			if err := conn.(*net.TCPConn).SetWriteBuffer(min(len(packed), 256*1024)); err != nil {
 				log.Printf("could not size localhost TCP write buffer: %v", err)
 			}
 		}
@@ -360,7 +399,7 @@ func measurePipelinedPhase(host, base string, candidates []candidate, name strin
 		go func() {
 			defer workers.Done()
 			<-gate
-			runPipeline(conn, requests[from:to], candidates, rows, check, depth, release)
+			runPipeline(conn, requests[from:to], candidates, rows, check, depth, packed, release)
 		}()
 	}
 	waitForBarrier(release)
@@ -383,7 +422,7 @@ func waitForBarrier(release time.Time) {
 	}
 }
 
-func runPipeline(conn net.Conn, requests []pipelinedRequest, candidates []candidate, rows []sample, check validator, depth int, release time.Time) {
+func runPipeline(conn net.Conn, requests []pipelinedRequest, candidates []candidate, rows []sample, check validator, depth int, packed []byte, release time.Time) {
 	const ioTimeout = 180 * time.Second
 	defer conn.Close()
 	credits := make(chan struct{}, depth)
@@ -392,10 +431,16 @@ func runPipeline(conn net.Conn, requests []pipelinedRequest, candidates []candid
 	go func() {
 		initial := requests[:min(depth, len(requests))]
 		var batch net.Buffers
+		if packed != nil {
+			batch = append(batch, packed)
+			packed = nil
+		}
 		for _, item := range initial {
 			rows[item.index].Offered = time.Since(release).Milliseconds()
 			credits <- struct{}{}
-			batch = append(batch, item.wire)
+			if item.header != nil {
+				batch = append(batch, item.header, item.body)
+			}
 		}
 		conn.SetWriteDeadline(time.Now().Add(ioTimeout))
 		if _, err := batch.WriteTo(conn); err != nil {
@@ -406,7 +451,7 @@ func runPipeline(conn net.Conn, requests []pipelinedRequest, candidates []candid
 		written := time.Since(release).Milliseconds()
 		for index := range initial {
 			rows[initial[index].index].Wire = written
-			initial[index].wire = nil
+			initial[index].header, initial[index].body = nil, nil
 		}
 		for index := len(initial); index < len(requests); index++ {
 			item := &requests[index]
@@ -419,13 +464,14 @@ func runPipeline(conn net.Conn, requests []pipelinedRequest, candidates []candid
 				return
 			}
 			conn.SetWriteDeadline(time.Now().Add(ioTimeout))
-			if _, err := conn.Write(item.wire); err != nil {
+			chunks := net.Buffers{item.header, item.body}
+			if _, err := chunks.WriteTo(conn); err != nil {
 				conn.Close()
 				writeDone <- err
 				return
 			}
 			row.Wire = time.Since(release).Milliseconds()
-			item.wire = nil
+			item.header, item.body = nil, nil
 		}
 		writeDone <- nil
 	}()
@@ -568,7 +614,7 @@ func runOpenLoopPhase(client *http.Client, base string, candidates []candidate, 
 }
 
 func prepareCandidate(base string, candidate *candidate, row *sample, build operation) *http.Request {
-	*row = sample{Offered: -1, Wire: -1, Ingress: -1, Finish: -1, Headers: -1, Routes: -1}
+	*row = emptySample()
 	if candidate.Failed {
 		return nil
 	}
@@ -581,6 +627,10 @@ func prepareCandidate(base string, candidate *candidate, row *sample, build oper
 	req.Header.Set("Authorization", "Bearer "+candidate.Token)
 	req.Header.Set("Content-Type", "application/json")
 	return req
+}
+
+func emptySample() sample {
+	return sample{Offered: -1, Wire: -1, Ingress: -1, Finish: -1, Headers: -1, Routes: -1}
 }
 
 func sendCandidate(client *http.Client, req *http.Request, candidate *candidate, row *sample, validate validator, released time.Time, retryStart bool) {

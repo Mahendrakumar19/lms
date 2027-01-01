@@ -4,7 +4,6 @@ import multer from 'multer';
 import { z } from 'zod';
 import { authenticate, AuthError, AuthRequest, requiredAccessIdentity, resolveAccessIdentity, sendAuthError } from '../middleware/auth';
 import { DatabaseCheckoutError } from '../config/database';
-import { decodeExamBody } from '../middleware/examIntake';
 import { requireAdmin, requireStudent } from '../middleware/role';
 import { lmsDB, systemDB } from '../dbPostgres';
 import { controlEnabled, systemControls } from '../middleware/systemControls';
@@ -726,7 +725,6 @@ router.post('/modules/:examId/sessions/:sessionId/conduct', async (req: AuthRequ
         res.status(401).json({ success: false, error: 'Authentication required' });
         return;
       }
-      decodeExamBody(req);
       await conductExam(req, res);
     });
   } catch (error) {

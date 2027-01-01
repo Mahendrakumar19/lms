@@ -9,7 +9,9 @@ param(
   [string]$RedisExe = 'C:/Program Files/Redis/redis-server.exe',
   [ValidateRange(1, 2048)][int]$Connections = 256,
   [ValidateRange(1, 56)][int]$DatabaseConnections = 24,
-  [ValidateRange(1, 4)][int]$ApiProcesses = 1,
+  [ValidateRange(1, 6)][int]$ApiProcesses = 1,
+  [switch]$CompiledApi,
+  [ValidateRange(0, 1024)][int]$ApiHeapMiB = 0,
   [switch]$DistributedPilot,
   [switch]$PreseedDistributedAttempts
 )
@@ -33,6 +35,7 @@ try {
   if ($ApiProcesses -gt 1 -and (!$DistributedPilot -or $Candidates -lt $ApiProcesses -or $DatabaseConnections -lt $ApiProcesses)) {
     throw 'Multiple APIs require a distributed fixture, one candidate and one database connection per API.'
   }
+  if ($ApiHeapMiB -gt 0 -and $ApiHeapMiB -lt 128) { throw 'Use at least 128 MiB for the staging API heap.' }
   if ($BrowserPilot) {
     $Candidates = 1
     if (!$PilotMinutes) { $PilotMinutes = 10 }
@@ -68,7 +71,17 @@ distinguished_name = subject
   $started = [DateTime]::UtcNow
   $mode = if ($SebHttps) { 'seb-https' } elseif ($BrowserPilot) { 'browser-pilot' }
     elseif ($PreseedDistributedAttempts) { 'distributed-preseed' } elseif ($DistributedPilot) { 'distributed-pilot' } else { 'load' }
-  $api = Start-Process (Get-Command node).Source -ArgumentList '--require','ts-node/register/transpile-only','../load-tests/local-stage.cjs',"$Candidates",$mode,"$DatabaseConnections","$ApiProcesses" -WorkingDirectory "$root/backend" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$stage/readiness-api.log" -RedirectStandardError "$stage/readiness-api-error.log"
+  $apiArgs = @()
+  if ($ApiHeapMiB) { $apiArgs += "--max-old-space-size=$ApiHeapMiB", '--max-semi-space-size=8' }
+  if (!$CompiledApi) { $apiArgs += '--require', 'ts-node/register/transpile-only' }
+  $apiArgs += '../load-tests/local-stage.cjs', "$Candidates", $mode, "$DatabaseConnections", "$ApiProcesses"
+  if ($CompiledApi) {
+    if (!(Test-Path -LiteralPath "$root/backend/node_modules/.cache/ng-lms-stage/routes/exams.js")) {
+      throw 'Compile the backend with tsc --outDir node_modules/.cache/ng-lms-stage before using -CompiledApi.'
+    }
+    $apiArgs += 'compiled'
+  }
+  $api = Start-Process (Get-Command node).Source -ArgumentList $apiArgs -WorkingDirectory "$root/backend" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$stage/readiness-api.log" -RedirectStandardError "$stage/readiness-api-error.log"
   $fixture = if ($SebHttps) { "$stage/seb-pilot-fixture.json" } elseif ($BrowserPilot) { "$stage/browser-pilot-fixture.json" }
     elseif ($DistributedPilot) { "$stage/distributed-pilot-fixture.json" } else { "$stage/fixture.json" }
   for ($i = 0; $i -lt 180; $i++) {

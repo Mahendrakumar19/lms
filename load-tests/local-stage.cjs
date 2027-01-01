@@ -11,6 +11,8 @@ const compression = require('../backend/node_modules/compression');
 const { createArrivalAudit } = require('./arrival-audit.cjs');
 
 const work = resolve(__dirname, '../.local-exam-staging');
+const backendModules = resolve(__dirname, process.argv[6] === 'compiled' ? '../backend/node_modules/.cache/ng-lms-stage' : '../backend');
+const backend = name => require(join(backendModules, name));
 const sebPilot = process.argv[3] === 'seb-https';
 const browserPilot = process.argv[3] === 'browser-pilot';
 const preseedAttempts = process.argv[3] === 'distributed-preseed';
@@ -21,7 +23,7 @@ if (!Number.isInteger(poolLimit) || poolLimit < 1 || poolLimit > 56) throw new E
 const apiCount = Number(process.argv[5] ?? 1);
 const apiIndex = typeof process.send === 'function' ? Number(process.env.EXAM_STAGE_REPLICA || 0) : 0;
 const isReplica = apiIndex > 0;
-if (!Number.isInteger(apiCount) || apiCount < 1 || apiCount > 4 || (apiCount > 1 && (!distributedPilot || poolLimit < apiCount)) ||
+if (!Number.isInteger(apiCount) || apiCount < 1 || apiCount > 6 || (apiCount > 1 && (!distributedPilot || poolLimit < apiCount)) ||
     !Number.isInteger(apiIndex) || apiIndex < 0 || apiIndex >= apiCount) {
   throw new Error('Multiple isolated APIs require a distributed fixture and at least one database connection per API.');
 }
@@ -39,15 +41,15 @@ Object.assign(process.env, {
   SEB_ALLOW_PAGE_PROOF: 'false',
 });
 
-const { pool, withTransaction } = require('../backend/config/database');
-const { requestTiming } = require('../backend/config/requestTiming');
-const { redis, initRedis } = require('../backend/config/redis');
-const { signAccessToken } = require('../backend/services/jwt');
-const { generalApiRateLimit } = require('../backend/middleware/rateLimiter');
-const { createExamBodyParser, createExamIntake } = require('../backend/middleware/examIntake');
-const { authenticate } = require('../backend/middleware/auth');
-const { snapshotLivePapers } = require('../backend/services/liveExam');
-const exams = require('../backend/routes/exams').default;
+const { pool, withTransaction } = backend('config/database');
+const { requestTiming } = backend('config/requestTiming');
+const { redis, initRedis } = backend('config/redis');
+const { signAccessToken } = backend('services/jwt');
+const { generalApiRateLimit } = backend('middleware/rateLimiter');
+const { createExamBodyParser, createExamIntake } = backend('middleware/examIntake');
+const { authenticate } = backend('middleware/auth');
+const { snapshotLivePapers } = backend('services/liveExam');
+const exams = backend('routes/exams').default;
 
 async function seed(total) {
   // The regular backend startup adds this column after Prisma bootstrap.
@@ -115,7 +117,7 @@ async function seed(total) {
     await pool.query(`INSERT INTO seb_configs (id, exam_id, browser_exam_key, is_active)
       SELECT gen_random_uuid()::text, $1, key, true FROM unnest($2::text[]) AS key`, [course, keys]);
   }
-  if (!(await require('../backend/dbPostgres').lmsDB.getCourseById(course))) throw new Error('Course route preflight failed.');
+  if (!(await backend('dbPostgres').lmsDB.getCourseById(course))) throw new Error('Course route preflight failed.');
   const tokens = candidates.map(userId => signAccessToken({ userId, sessionId: randomUUID(), role: 'student' }));
   return { course, quiz, schedule, candidates, tokens, answers, attemptIds };
 }
@@ -200,7 +202,8 @@ async function main() {
     requestTiming.run(timing, next);
   });
   app.use(compression());
-  app.use(createExamBodyParser(express.json({ limit: '256kb' }), '256kb'));
+  const jsonLimit = 256 * 1024;
+  app.use(createExamBodyParser(express.json({ limit: jsonLimit }), jsonLimit));
   app.use(createExamIntake());
   app.use(generalApiRateLimit);
   if (distributedPilot) {

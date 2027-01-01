@@ -132,7 +132,7 @@ test('exam body buffering limits pending bytes and releases capacity after a res
   const { createExamBodyParser, decodeExamBody } = require('../middleware/examIntake');
   const app = express();
   const route = '/api/exams/live/attempt/answers';
-  app.use(createExamBodyParser(express.json(), '10kb', 20));
+  app.use(createExamBodyParser(express.json({ limit: 10 * 1024 }), 10 * 1024, 20));
   let markReady;
   let release;
   const ready = new Promise(resolve => { markReady = resolve; });

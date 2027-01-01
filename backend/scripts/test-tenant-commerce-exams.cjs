@@ -22,7 +22,8 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
   const { razorpay } = require('../services/razorpay');
   const { createExamBodyParser } = require('../middleware/examIntake');
   const app = express();
-  app.use(createExamBodyParser(express.json({ verify: (req, _res, bytes) => { req.rawBody = bytes; } }), '100kb'));
+  const jsonLimit = 100 * 1024;
+  app.use(createExamBodyParser(express.json({ limit: jsonLimit, verify: (req, _res, bytes) => { req.rawBody = bytes; } }), jsonLimit));
   for (const name of ['payments', 'lms', 'admin', 'quizzes', 'exams', 'plans', 'proctoring', 'auth', 'admissions', 'onboarding', 'integrations', 'chats']) {
     app.use(`/api/${name}`, require(`../routes/${name}`).default);
   }

@@ -116,7 +116,7 @@ app.use(cors({
 
 // Body parsing with size limits
 app.use(cookieParser());
-const jsonBodyLimit = '1mb';
+const jsonBodyLimit = 1024 * 1024;
 app.use(createExamBodyParser(express.json({
   limit: jsonBodyLimit,
   strict: true,

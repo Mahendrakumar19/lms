@@ -18,15 +18,16 @@ export class ExamBodyError extends Error {
   constructor() { super('Invalid exam JSON body.'); }
 }
 
-/** Keep standard exam JSON as bytes until the request gets a database slot. */
-export function createExamBodyParser(json: RequestHandler, limit: string, byteBudget = 128 * 1024 * 1024): RequestHandler {
+/** Keep answer drafts as bytes until the request gets a database slot. */
+export function createExamBodyParser(json: RequestHandler, limit: number, byteBudget = 128 * 1024 * 1024): RequestHandler {
   const read = raw({ type: () => true, limit, inflate: false });
   let pendingBytes = 0;
   return (req, res, next) => {
     const length = Number(req.headers['content-length']);
-    if (!examPhase(req) || !utf8Json.test(req.headers['content-type'] ?? '') ||
+    const phase = examPhase(req);
+    if ((phase !== 'save' && phase !== 'submit') || !utf8Json.test(req.headers['content-type'] ?? '') ||
         (req.headers['content-encoding'] && req.headers['content-encoding'].toLowerCase() !== 'identity') ||
-        !Number.isSafeInteger(length) || length <= 0) {
+        !Number.isSafeInteger(length) || length <= 0 || length > limit) {
       json(req, res, next);
       return;
     }

@@ -13,6 +13,31 @@ import (
 	"time"
 )
 
+func TestPackedWavePreservesEachRequestAndReleasesSourceBuffers(t *testing.T) {
+	body := []byte(`{"revision":1,"answers":{}}`)
+	build := func(*candidate) (string, string, []byte) { return "PUT", "/answers", body }
+	candidates := []candidate{{Token: "first"}, {Token: "second"}}
+	batch := make([]pipelinedRequest, len(candidates))
+	for index := range candidates {
+		batch[index] = pipelineRequest("127.0.0.1:55445", &candidates[index], build, index)
+	}
+	reader := bufio.NewReader(bytes.NewReader(packPipelineWave(batch)))
+	for index, c := range candidates {
+		if batch[index].header != nil || batch[index].body != nil {
+			t.Fatal("packed wave retained its source bytes")
+		}
+		req, err := http.ReadRequest(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(req.Body)
+		req.Body.Close()
+		if err != nil || !bytes.Equal(got, body) || req.Header.Get("Authorization") != "Bearer "+c.Token {
+			t.Fatalf("packed request %d changed on the wire", index)
+		}
+	}
+}
+
 func TestPipelineSendsMultipleRequestsBeforeReceivingFirstResponse(t *testing.T) {
 	client, server := net.Pipe()
 	defer server.Close()
@@ -20,18 +45,15 @@ func TestPipelineSendsMultipleRequestsBeforeReceivingFirstResponse(t *testing.T)
 	candidates := []candidate{{Token: "one"}, {Token: "two"}, {Token: "three"}}
 	rows := make([]sample, len(candidates))
 	var requests []pipelinedRequest
+	sharedBody := []byte("{}")
 	for index := range candidates {
-		req := prepareCandidate("http://127.0.0.1", &candidates[index], &rows[index],
-			func(*candidate) (string, string, []byte) { return "POST", "/start", []byte("{}") })
-		var wire bytes.Buffer
-		if err := req.Write(&wire); err != nil {
-			t.Fatal(err)
-		}
-		requests = append(requests, pipelinedRequest{req.Method, wire.Bytes(), index})
+		rows[index] = emptySample()
+		requests = append(requests, pipelineRequest("127.0.0.1", &candidates[index],
+			func(*candidate) (string, string, []byte) { return "POST", "/start", sharedBody }, index))
 	}
 	done := make(chan struct{})
 	go func() {
-		runPipeline(client, requests, candidates, rows, func(c *candidate, r result) bool { return c.Token == r.AttemptID }, 2, time.Now())
+		runPipeline(client, requests, candidates, rows, func(c *candidate, r result) bool { return c.Token == r.AttemptID }, 2, nil, time.Now())
 		close(done)
 	}()
 	reader := bufio.NewReader(server)
@@ -43,8 +65,12 @@ func TestPipelineSendsMultipleRequestsBeforeReceivingFirstResponse(t *testing.T)
 		if req.Header.Get("Authorization") != "Bearer "+token {
 			t.Fatal("request order changed")
 		}
-		if _, err := io.Copy(io.Discard, req.Body); err != nil {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if string(body) != string(sharedBody) {
+			t.Fatalf("incorrect pipelined body: %q", body)
 		}
 		req.Body.Close()
 	}

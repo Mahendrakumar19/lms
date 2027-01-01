@@ -81,6 +81,30 @@ export default function AdminOrganizationsPage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [showCreate, setShowCreate] = useState(false);
+  const [subModalOrg, setSubModalOrg] = useState<Org | null>(null);
+  const [subForm, setSubForm] = useState({
+    subscriptionPlan: 'free' as 'free' | 'starter' | 'pro' | 'enterprise',
+    subscriptionStatus: 'active' as 'active' | 'trial' | 'expired' | 'suspended',
+    subscriptionStartedAt: '',
+    subscriptionEndsAt: '',
+    maxStudents: 100,
+    maxCourses: 10,
+    allowedFeatures: ['courses', 'exams', 'certificates', 'portal', 'uploads'],
+  });
+  const FEATURE_OPTIONS = ['courses', 'exams', 'certificates', 'portal', 'uploads', 'live_classes', 'integrations', 'byok'];
+
+  function openSubModal(org: Org) {
+    setSubModalOrg(org);
+    setSubForm({
+      subscriptionPlan: (org.subscriptionPlan as any) || 'free',
+      subscriptionStatus: (org.subscriptionStatus as any) || 'active',
+      subscriptionStartedAt: org.subscriptionStartedAt ? org.subscriptionStartedAt.slice(0, 10) : '',
+      subscriptionEndsAt: org.subscriptionEndsAt ? org.subscriptionEndsAt.slice(0, 10) : '',
+      maxStudents: Number(org.maxStudents ?? 100),
+      maxCourses: Number(org.maxCourses ?? 10),
+      allowedFeatures: Array.isArray(org.allowedFeatures) ? org.allowedFeatures : ['courses', 'exams', 'certificates', 'portal', 'uploads'],
+    });
+  }
   const [createForm, setCreateForm] = useState({
     name: '',
     slug: '',
@@ -700,6 +724,7 @@ export default function AdminOrganizationsPage() {
                   <th className="px-4 py-3"><Users className="mr-1 inline size-3.5" />Users</th>
                   <th className="px-4 py-3">Courses</th>
                   <th className="px-4 py-3">Enrollments</th>
+                  <th className="px-4 py-3">Plan</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3 text-right">Action</th>
                 </tr>
@@ -713,11 +738,17 @@ export default function AdminOrganizationsPage() {
                     <td className="px-4 py-3 tabular-nums">{org.courseCount ?? 0}</td>
                     <td className="px-4 py-3 tabular-nums">{org.enrollmentCount ?? 0}</td>
                     <td className="px-4 py-3">
+                      <Badge variant="default">{(org.subscriptionPlan || 'free').toUpperCase()}</Badge>
+                    </td>
+                    <td className="px-4 py-3">
                       <Badge variant={org.pendingApproval ? 'warning' : org.isActive ? 'success' : 'default'}>
                         {org.pendingApproval ? 'Awaiting approval' : org.isActive ? 'Active' : 'Suspended'}
                       </Badge>
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-4 py-3 text-right space-x-2">
+                      <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => openSubModal(org)}>
+                        Manage Plan
+                      </Button>
                       {org.id !== 'default-org' && (
                         <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void toggleStatus(org)}>
                           {org.pendingApproval ? 'Approve' : org.isActive ? 'Suspend' : 'Activate'}
@@ -728,7 +759,7 @@ export default function AdminOrganizationsPage() {
                 ))}
                 {!loading && orgs.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="px-4 py-6 text-center text-slate-500">No organizations found.</td>
+                    <td colSpan={8} className="px-4 py-6 text-center text-slate-500">No organizations found.</td>
                   </tr>
                 )}
               </tbody>
@@ -736,6 +767,92 @@ export default function AdminOrganizationsPage() {
           </div>
         </section>
       )}
+
+      <Modal open={Boolean(subModalOrg)} onClose={() => { if (!busy) setSubModalOrg(null); }} title={`Manage Subscription — ${subModalOrg?.name || ''}`}>
+        <form className="space-y-3" onSubmit={async (e: FormEvent) => {
+          e.preventDefault();
+          if (!subModalOrg) return;
+          setBusy(true);
+          setError('');
+          setNotice('');
+          try {
+            await organizationsApi.updateSubscription(subModalOrg.id, {
+              subscriptionPlan: subForm.subscriptionPlan,
+              subscriptionStatus: subForm.subscriptionStatus,
+              subscriptionStartedAt: subForm.subscriptionStartedAt || null,
+              subscriptionEndsAt: subForm.subscriptionEndsAt || null,
+              maxStudents: subForm.maxStudents,
+              maxCourses: subForm.maxCourses,
+              allowedFeatures: subForm.allowedFeatures,
+            });
+            setSubModalOrg(null);
+            setNotice(`Updated subscription for ${subModalOrg.name}.`);
+            await loadAll();
+          } catch (err: any) {
+            setError(err?.message || 'Failed to update subscription.');
+          } finally {
+            setBusy(false);
+          }
+        }}>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Plan</label>
+              <select
+                value={subForm.subscriptionPlan}
+                onChange={e => setSubForm({ ...subForm, subscriptionPlan: e.target.value as any })}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="free">Free</option>
+                <option value="starter">Starter</option>
+                <option value="pro">Pro</option>
+                <option value="enterprise">Enterprise</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Status</label>
+              <select
+                value={subForm.subscriptionStatus}
+                onChange={e => setSubForm({ ...subForm, subscriptionStatus: e.target.value as any })}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="active">Active</option>
+                <option value="trial">Trial</option>
+                <option value="expired">Expired</option>
+                <option value="suspended">Suspended</option>
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Input label="Start Date" type="date" value={subForm.subscriptionStartedAt} onChange={e => setSubForm({ ...subForm, subscriptionStartedAt: e.target.value })} />
+            <Input label="Expiry Date (optional)" type="date" value={subForm.subscriptionEndsAt} onChange={e => setSubForm({ ...subForm, subscriptionEndsAt: e.target.value })} />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Input label="Max Students" type="number" min={1} value={subForm.maxStudents} onChange={e => setSubForm({ ...subForm, maxStudents: Number(e.target.value) })} />
+            <Input label="Max Courses" type="number" min={1} value={subForm.maxCourses} onChange={e => setSubForm({ ...subForm, maxCourses: Number(e.target.value) })} />
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-xs font-semibold text-slate-700">Allowed Modules / Features</p>
+            <div className="grid grid-cols-2 gap-1.5 text-xs">
+              {FEATURE_OPTIONS.map(f => (
+                <label key={f} className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={subForm.allowedFeatures.includes(f)}
+                    onChange={() => setSubForm({
+                      ...subForm,
+                      allowedFeatures: subForm.allowedFeatures.includes(f)
+                        ? subForm.allowedFeatures.filter(x => x !== f)
+                        : [...subForm.allowedFeatures, f],
+                    })}
+                  />
+                  <span className="font-mono">{f}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+          <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Saving…' : 'Save Subscription'}</Button>
+        </form>
+      </Modal>
 
       <Modal open={showCreate} onClose={() => { if (!busy) setShowCreate(false); }} title="Provision new tenant organization">
         <form onSubmit={createOrg} className="space-y-3">

@@ -347,7 +347,7 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
     assert.equal(rows[0].count, 50);
   });
 
-  await t.test('live exam resumes the same attempt, saves revisions and reconnects proctor presence across servers', async () => {
+  await t.test('live exam resumes the same attempt, saves revisions and reconnects proctor presence across servers', async st => {
     const quizResponse = await request(201, `/lms/courses/${free}/quizzes`, { as: admin, method: 'POST', body: { title: 'Live exam fixture' } });
     const liveQuiz = quizResponse.data.id;
     await request(200, '/exams/import-set', { as: admin, method: 'POST', body: {
@@ -481,12 +481,17 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
     const recorded = await pool.query('SELECT COUNT(*)::int AS count FROM live_exam_proctor_events WHERE attempt_id = $1', [id]);
     assert.equal(recorded.rows[0].count, 1);
     await pool.query("UPDATE live_exam_attempts SET deadline = NOW() - interval '1 second' WHERE id = $1", [id]);
-    const submit = () => request(200, `${path}/submit`, { as: student, method: 'POST', body: { draft: { revision: 1, answers: {} } } });
+    const submitEvent = { id: randomUUID(), kind: 'camera_restored' };
+    const submit = () => request(200, `${path}/submit`, { as: student, method: 'POST', body: {
+      draft: { revision: 1, answers: {} }, events: [event, submitEvent],
+    } });
     const [receipt, retry] = await Promise.all([submit(), submit()]);
     assert.deepEqual(receipt.data, retry.data);
     assert.equal(receipt.data.usedSavedDraft, true);
     assert.equal(receipt.data.score, 1);
-    assert.equal((await pool.query('SELECT COUNT(*)::int AS count FROM quiz_attempts WHERE id = $1', [id])).rows[0].count, 1);
+    const grades = await pool.query('SELECT answers FROM quiz_attempts WHERE id = $1', [id]);
+    assert.deepEqual(grades.rows, [{ answers: draft.answers }]);
+    assert.equal((await pool.query('SELECT COUNT(*)::int AS count FROM live_exam_proctor_events WHERE attempt_id = $1', [id])).rows[0].count, 2);
 
     const queuedCandidate = randomUUID();
     await pool.query(`INSERT INTO users (id, full_name, email, password_hash, updated_at, role, organization_id)
@@ -502,10 +507,25 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
       SET started_at = NOW() - interval '3 seconds', deadline = NOW() - interval '500 milliseconds'
       WHERE id = $1`, [queued.data.attemptId]);
     const { submitLiveExam } = require('../services/liveExam');
-    const queuedReceipt = await submitLiveExam(queued.data.attemptId,
-      { userId: queuedCandidate, organizationId: 'alpha' }, draft, [], receivedBeforeDeadline);
+    const queuedId = queued.data.attemptId;
+    const queuedUser = { userId: queuedCandidate, organizationId: 'alpha' };
+    const query = pool.query.bind(pool);
+    const concurrentSave = st.mock.method(pool, 'query', async (sql, args) => {
+      if (sql.includes('UPDATE live_exam_attempts target') && args[0] === queuedId) {
+        await query('UPDATE live_exam_attempts SET revision = 1 WHERE id = $1', [queuedId]);
+      }
+      return query(sql, args);
+    });
+    try {
+      await assert.rejects(submitLiveExam(queuedId, queuedUser, draft, [], receivedBeforeDeadline), { status: 409 });
+    } finally {
+      concurrentSave.mock.restore();
+    }
+    const queuedReceipt = await submitLiveExam(queuedId, queuedUser, { ...draft, revision: 1 }, [], receivedBeforeDeadline);
     assert.equal(queuedReceipt.usedSavedDraft, false);
     assert.equal(queuedReceipt.score, 1);
+    const queuedStored = await pool.query('SELECT answers FROM live_exam_attempts WHERE id = $1', [queuedId]);
+    assert.deepEqual(queuedStored.rows[0].answers, draft.answers);
 
     const candidates = Array.from({ length: 100 }, () => randomUUID());
     const enrollmentIds = candidates.map(() => randomUUID());

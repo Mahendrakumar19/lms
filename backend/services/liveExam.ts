@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { execute, query, queryOne, withTransaction } from '../config/database';
+import { execute, query, queryOne } from '../config/database';
 import { timed } from '../config/requestTiming';
 
 type Answers = Record<string, string[]>;
@@ -127,14 +127,19 @@ export async function saveLiveExam(id: string, user: Candidate, draft: Draft) {
 }
 
 export async function submitLiveExam(id: string, user: Candidate, draft?: Draft, events: ProctorEvent[] = [], receivedAt = new Date()) {
-  return withTransaction(async client => {
-    const { rows: [attempt] } = await timed('dbSubmitReadAndLock', () => client.query(`SELECT a.*, p.questions, p.passing_marks, p.show_results,
-      s.course_id, s.is_active, c.is_published, (a.deadline <= $4::timestamptz) AS expired ${owned} FOR UPDATE OF a`, [...params(id, user), receivedAt]));
+  const scope = params(id, user);
+  for (let read = 0; read < 3; read++) {
+    const attempt = await timed('dbSubmitRead', () => queryOne(`SELECT a.revision, a.result, p.passing_marks, p.show_results,
+      s.is_active, c.is_published, (a.deadline <= $4::timestamptz) AS expired,
+      CASE WHEN a.result IS NULL THEN p.questions END AS questions,
+      CASE WHEN a.result IS NULL AND (NOT $5::boolean OR a.deadline <= $4::timestamptz) THEN a.answers END AS answers
+      ${owned}`, [...scope, receivedAt, Boolean(draft)]));
     if (!attempt) throw notFound();
     if (attempt.result) return attempt.result;
     if (!attempt.is_active || !attempt.is_published) throw new LiveExamError(409, 'This exam session is paused or closed.');
     if (!attempt.expired && draft && draft.revision !== attempt.revision) throw new LiveExamError(409, 'This draft is outdated. Reload your saved answers before submitting.');
-    const answers: Answers = (!attempt.expired && draft ? draft.answers : attempt.answers);
+    const finalDraft = attempt.expired ? undefined : draft;
+    const answers: Answers = finalDraft?.answers ?? attempt.answers;
     const questions: Question[] = attempt.questions;
     validateAnswers(answers, questions);
     const score = questions.reduce((total, q) => {
@@ -147,20 +152,30 @@ export async function submitLiveExam(id: string, user: Candidate, draft?: Draft,
     const percentage = totalMarks ? score * 100 / totalMarks : 0;
     const passed = percentage >= attempt.passing_marks;
     const result = { attemptId: id, submitted: true, usedSavedDraft: attempt.expired, ...(attempt.show_results && { score, totalMarks, passed }) };
-    if (events.length) await timed('dbSubmitEvents', () => client.query(`INSERT INTO live_exam_proctor_events (attempt_id,event_id,kind)
-      SELECT $1,event.id,event.kind FROM unnest($2::uuid[],$3::varchar[]) AS event(id,kind) ON CONFLICT DO NOTHING`,
-      [id, events.map(event => event.id), events.map(event => event.kind)]));
-    await timed('dbSubmitWriteReceipt', () => client.query(`WITH grade AS (
-      INSERT INTO quiz_attempts (id,user_id,quiz_id,course_id,exam_schedule_id,score,total_marks,percentage,passed,answers,started_at,completed_at,time_spent_seconds)
-      VALUES ($1::uuid::text,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW(),GREATEST(0, EXTRACT(EPOCH FROM (LEAST($14::timestamptz,$12::timestamptz)-$11::timestamptz))::int))
-      RETURNING id
+    // Grade outside a locked transaction, then update the receipt, grade and events in one atomic statement.
+    // A concurrent autosave or submit invalidates this revision, so re-read before returning a result.
+    const saved = await timed('dbSubmitWriteReceipt', () => execute(`WITH completed AS (
+      UPDATE live_exam_attempts target SET completed_at = NOW(), result = $5,
+        answers = CASE WHEN $4::jsonb IS NULL OR target.answers = $4 THEN target.answers ELSE $4 END
+      FROM (SELECT a.id, s.course_id ${owned} AND s.is_active AND c.is_published) authorized
+      WHERE target.id = authorized.id AND target.completed_at IS NULL AND target.revision = $6
+        AND (target.deadline <= $7::timestamptz) = $8
+      RETURNING target.id, target.user_id, target.quiz_id, authorized.course_id, target.schedule_id,
+        target.answers, target.started_at, target.completed_at, target.deadline
+    ), recorded AS (
+      INSERT INTO live_exam_proctor_events (attempt_id,event_id,kind)
+      SELECT completed.id,event.id,event.kind FROM completed
+      CROSS JOIN unnest($13::uuid[],$14::varchar[]) AS event(id,kind) ON CONFLICT DO NOTHING
     )
-    UPDATE live_exam_attempts SET completed_at = NOW(), answers = $10, result = $13
-    FROM grade WHERE live_exam_attempts.id = grade.id::uuid`,
-      [id, user.userId, attempt.quiz_id, attempt.course_id, attempt.schedule_id, score, totalMarks, percentage, passed,
-        JSON.stringify(answers), attempt.started_at, attempt.deadline, JSON.stringify(result), receivedAt]));
-    return result;
-  });
+    INSERT INTO quiz_attempts (id,user_id,quiz_id,course_id,exam_schedule_id,score,total_marks,percentage,passed,answers,started_at,completed_at,time_spent_seconds)
+    SELECT id::text,user_id,quiz_id,course_id,schedule_id,$9,$10,$11,$12,answers,started_at,completed_at,
+      GREATEST(0, EXTRACT(EPOCH FROM (LEAST($7::timestamptz,deadline)-started_at))::int)
+    FROM completed`,
+    [...scope, finalDraft ? JSON.stringify(finalDraft.answers) : null, JSON.stringify(result), attempt.revision,
+      receivedAt, attempt.expired, score, totalMarks, percentage, passed, events.map(event => event.id), events.map(event => event.kind)]));
+    if (saved.rowCount === 1) return result;
+  }
+  throw new LiveExamError(409, 'This draft is outdated or the exam is closed. Reload your saved answers before submitting.');
 }
 
 export async function recordLivePresence(id: string, user: Candidate, events: ProctorEvent[]) {

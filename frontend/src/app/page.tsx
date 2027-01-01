@@ -211,6 +211,14 @@ function HomePageInner() {
   const [courseTab, setCourseTab] = useState<'all' | 'course' | 'exam' | 'test_series'>('all');
   const [loadingCourses, setLoadingCourses] = useState(true);
   const [cmsHome, setCmsHome] = useState<any>(null);
+  const [demoTheme, setDemoTheme] = useState<'midnight' | 'aurora' | 'sunset'>('sunset');
+
+  const DEMO_THEMES = {
+    midnight: { name: 'Midnight Slate', accent: '#2563EB', sidebar: '#131835', bg: '#f8fafc', slug: 'apex-academy', initials: 'AA' },
+    aurora:   { name: 'Aurora Emerald', accent: '#059669', sidebar: '#062c28', bg: '#f0fdf9', slug: 'greenfield-edu', initials: 'GE' },
+    sunset:   { name: 'Sunset Executive', accent: '#EA580C', sidebar: '#271713', bg: '#fff7ed', slug: 'orange-edu', initials: 'OE' },
+  } as const;
+  const activeDemo = DEMO_THEMES[demoTheme];
 
   useEffect(() => {
     const param = searchParams.get('audience') as AudienceKey | null;
@@ -254,7 +262,7 @@ function HomePageInner() {
       <main className="flex-1">
         {/* Hero Section */}
         <HeroMotion>
-        <section className="relative overflow-hidden bg-slate-950 border-b border-slate-800 h-[85vh] min-h-[540px]">
+        <section className="relative overflow-hidden bg-slate-950 min-h-[76vh] pt-28 pb-16 flex items-center">
           <div className="absolute inset-0">
             <GradientASCII
               colors={['#1e3fd8', '#f6f8ff', '#a5d8ff', '#38bdf8']}
@@ -263,120 +271,79 @@ function HomePageInner() {
               cellSize={18}
               density={0.8}
             />
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/35 to-slate-950/20" />
           </div>
-          <div className="relative z-10 h-full max-w-7xl mx-auto px-6 pb-12 flex flex-col justify-end">
-            <div className="max-w-2xl">
-              <h1 className="font-heading text-3xl sm:text-5xl font-extrabold text-white tracking-tight leading-[1.1] mb-3">
+
+          <div className="relative z-10 w-full max-w-[1400px] mx-auto px-6 lg:px-12 grid lg:grid-cols-12 gap-10 items-center">
+            <div className="lg:col-span-7">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/20 border border-blue-300/30 text-sky-200 text-xs font-semibold mb-5 backdrop-blur-sm">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{content.eyebrow}</span>
+              </div>
+
+              <h1 className="font-heading text-4xl sm:text-5xl lg:text-[56px] font-extrabold text-white tracking-tight leading-[1.08] mb-4">
                 {audience === 'individuals' && cmsHome?.heroHeadline ? cmsHome.heroHeadline : content.headline}{' '}
                 <span className="text-transparent bg-clip-text bg-gradient-to-r from-sky-300 to-blue-400">
                   {audience === 'individuals' && cmsHome?.heroHighlight ? cmsHome.heroHighlight : content.highlight}
                 </span>
               </h1>
-              <p className="text-slate-300 text-sm sm:text-base leading-relaxed mb-6">
+
+              <p className="text-slate-200 text-base sm:text-lg leading-relaxed max-w-2xl mb-7">
                 {audience === 'individuals' && cmsHome?.heroSubtext ? cmsHome.heroSubtext : content.subtext}
               </p>
-              <div className="flex flex-wrap items-center gap-3">
+
+              <div className="flex flex-wrap items-center gap-3 mb-6">
                 <Link
                   href={content.primaryHref}
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold shadow-lg shadow-blue-600/25 transition-all"
+                  className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold shadow-lg shadow-blue-600/25 transition-all"
                 >
                   {content.primaryCta}
                   <ArrowRight className="w-4 h-4" />
                 </Link>
                 <Link
                   href={content.secondaryHref}
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 backdrop-blur-md text-sm font-bold transition-all"
-                >
-                  {content.secondaryCta}
-                </Link>
-              </div>
-            </div>
-          </div>
-          {false && (
-          <div className="relative z-10 max-w-7xl mx-auto px-6 py-14 lg:py-20 grid lg:grid-cols-12 gap-12 items-center">
-            <div className="lg:col-span-7">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/20 border border-blue-400/30 text-blue-200 text-xs font-semibold mb-5">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>{content.eyebrow}</span>
-              </div>
-
-              <h1 className="font-heading text-4xl sm:text-5xl lg:text-[54px] font-extrabold text-white tracking-tight leading-[1.08] mb-5">
-                {audience === 'individuals' && cmsHome?.heroHeadline ? cmsHome.heroHeadline : content.headline}{' '}
-                <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-indigo-400">
-                  {audience === 'individuals' && cmsHome?.heroHighlight ? cmsHome.heroHighlight : content.highlight}
-                </span>
-              </h1>
-
-              <p className="text-slate-300 text-base sm:text-lg leading-relaxed max-w-xl mb-7">
-                {audience === 'individuals' && cmsHome?.heroSubtext ? cmsHome.heroSubtext : content.subtext}
-              </p>
-
-              {/* CTAs */}
-              <div className="flex flex-wrap items-center gap-3 mb-6">
-                <Link
-                  href={content.primaryHref}
-                  className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold shadow-md shadow-blue-600/20 transition-all"
-                >
-                  {content.primaryCta}
-                  <ChevronRight className="w-4 h-4" />
-                </Link>
-                <Link
-                  href={content.secondaryHref}
-                  className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-white hover:bg-blue-50 text-blue-700 border border-blue-600 text-sm font-bold transition-all"
+                  className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/25 backdrop-blur-md text-sm font-bold transition-all"
                 >
                   {content.secondaryCta}
                 </Link>
               </div>
 
-              <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-600">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-300">
                 {content.bullets.map((b) => (
                   <span key={b} className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-sky-300" />
                     {b}
                   </span>
                 ))}
               </div>
             </div>
 
-            {/* Right Product Preview Card */}
+            {/* Right Glassmorphic Preview Card */}
             <div className="lg:col-span-5">
-              <div className="bg-white rounded-3xl shadow-xl border border-slate-200 p-7 max-w-md mx-auto">
-                <div className="flex items-center justify-between mb-6">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center text-white font-black text-sm">
-                      NG
-                    </div>
-                    <div>
-                      <h3 className="font-heading font-bold text-slate-900 text-sm">{content.cardTitle}</h3>
-                      <p className="text-xs text-slate-500">{content.cardSubtitle}</p>
-                    </div>
+              <div className="rounded-3xl border border-white/20 bg-slate-900/65 p-6 backdrop-blur-xl shadow-2xl">
+                <div className="flex items-start justify-between gap-3 mb-5">
+                  <div>
+                    <p className="text-xs font-semibold text-sky-300 uppercase tracking-wider">{content.cardBadge}</p>
+                    <h2 className="text-lg font-extrabold text-white mt-0.5">{content.cardTitle}</h2>
+                    <p className="text-xs text-slate-300">{content.cardSubtitle}</p>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">
-                    {content.cardBadge}
-                  </span>
+                  <div className="size-10 rounded-xl bg-blue-600/30 border border-blue-400/30 flex items-center justify-center text-sky-200">
+                    <ShieldCheck className="w-5 h-5" />
+                  </div>
                 </div>
 
-                <div className="bg-slate-900 rounded-2xl p-6 mb-5 text-white">
-                  <div className="flex items-baseline justify-between mb-3">
-                    <span className="text-xs text-slate-400">Overall Readiness</span>
-                    <span className="text-2xl font-extrabold text-white">85%</span>
-                  </div>
-                  <div className="w-full bg-slate-700 rounded-full h-2 mb-6 overflow-hidden">
-                    <div className="bg-gradient-to-r from-blue-400 to-indigo-400 h-2 rounded-full w-[85%]" />
-                  </div>
-                  <div className="grid grid-cols-3 gap-3 text-center">
-                    {content.cardStats.map((stat) => (
-                      <div key={stat.label} className="bg-slate-800/80 rounded-xl py-3 px-2">
-                        <div className="font-bold text-white text-base">{stat.value}</div>
-                        <div className="text-[11px] text-slate-400 mt-0.5">{stat.label}</div>
-                      </div>
-                    ))}
-                  </div>
+                <div className="grid grid-cols-3 gap-2.5 mb-5">
+                  {content.cardStats.map((st) => (
+                    <div key={st.label} className="rounded-xl bg-white/10 border border-white/10 p-3 text-center">
+                      <p className="text-base font-extrabold text-white tabular-nums">{st.value}</p>
+                      <p className="text-[10px] text-slate-300 mt-0.5">{st.label}</p>
+                    </div>
+                  ))}
                 </div>
 
                 <Link
                   href={content.cardHref}
-                  className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition-colors flex items-center justify-center gap-1.5"
+                  className="w-full py-3 rounded-xl bg-white hover:bg-slate-100 text-slate-950 font-bold text-xs transition-colors flex items-center justify-center gap-1.5"
                 >
                   {content.cardCta}
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -384,9 +351,120 @@ function HomePageInner() {
               </div>
             </div>
           </div>
-          )}
         </section>
         </HeroMotion>
+
+        {/* Smooth Dark-to-Light Capability Strip */}
+        <section className="bg-gradient-to-b from-slate-950 via-slate-900 to-slate-900 border-b border-slate-800 py-6 px-6">
+          <div className="max-w-[1400px] mx-auto grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
+            {[
+              { icon: Building2, title: 'Multi-Tenant Ready', desc: 'Isolated /org/[slug] portals' },
+              { icon: ShieldCheck, title: 'Exam Security', desc: 'AI Proctoring & SEB ready' },
+              { icon: Award, title: 'Verified Certificates', desc: 'Instant public /verify/[id]' },
+              { icon: Sparkles, title: 'BYOK Integrations', desc: 'Custom Storage, Email & APIs' },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <div key={item.title} className="flex items-center justify-center gap-3 rounded-xl bg-white/5 border border-white/10 px-4 py-3 text-left">
+                  <Icon className="w-5 h-5 text-sky-300 flex-shrink-0" />
+                  <div>
+                    <p className="text-xs font-bold text-white">{item.title}</p>
+                    <p className="text-[11px] text-slate-400">{item.desc}</p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Interactive Multi-Tenant Academy Showcase */}
+        <section className="bg-slate-50 border-b border-slate-200 py-14 px-6 lg:px-12">
+          <div className="max-w-[1400px] mx-auto grid lg:grid-cols-12 gap-8 items-center">
+            <div className="lg:col-span-5 space-y-4">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 border border-blue-200 px-3 py-1 text-xs font-semibold text-blue-700">
+                <Building2 className="w-3.5 h-3.5" /> Multi-Tenant SaaS Platform
+              </span>
+              <h2 className="font-heading text-3xl font-extrabold text-slate-900 tracking-tight">
+                Launch Your Own Branded Academy in Minutes
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Every institute gets an isolated portal (<code className="font-mono text-xs bg-slate-200/70 px-1.5 py-0.5 rounded">/org/your-name</code>),
+                custom logo, live dashboard themes, student join codes, Tenant CMS, and bring-your-own API keys.
+              </p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                {(Object.keys(DEMO_THEMES) as ('midnight' | 'aurora' | 'sunset')[]).map((key) => {
+                  const t = DEMO_THEMES[key];
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setDemoTheme(key)}
+                      className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                        demoTheme === key ? 'border-slate-900 bg-white shadow-sm' : 'border-slate-200 bg-white/70 hover:bg-white'
+                      }`}
+                    >
+                      <span className="size-3.5 rounded-full" style={{ backgroundColor: t.accent }} />
+                      {t.name}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="pt-2">
+                <Link
+                  href="/auth/register/university"
+                  className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:opacity-90"
+                  style={{ backgroundColor: activeDemo.accent }}
+                >
+                  Create Your Organization <ArrowRight className="w-4 h-4" />
+                </Link>
+              </div>
+            </div>
+
+            <div className="lg:col-span-7">
+              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+                <div className="flex items-center justify-between border-b border-slate-200 bg-slate-100 px-4 py-2 text-[11px] text-slate-500">
+                  <span className="font-mono">twelvelms.vercel.app/org/{activeDemo.slug}</span>
+                  <span className="rounded-full px-2 py-0.5 text-[10px] font-bold text-white" style={{ backgroundColor: activeDemo.accent }}>
+                    Live Preview
+                  </span>
+                </div>
+                <div className="grid grid-cols-[120px_1fr] min-h-[240px]">
+                  <div className="p-3 text-white space-y-2 transition-colors duration-300" style={{ backgroundColor: activeDemo.sidebar }}>
+                    <div className="flex items-center gap-2 pb-2 border-b border-white/10">
+                      <span className="size-6 rounded-lg flex items-center justify-center text-[10px] font-black text-white" style={{ backgroundColor: activeDemo.accent }}>
+                        {activeDemo.initials}
+                      </span>
+                      <span className="text-[11px] font-bold truncate">{activeDemo.name.split(' ')[0]}</span>
+                    </div>
+                    {['Dashboard', 'Courses', 'Exams', 'Branding'].map((item, idx) => (
+                      <div
+                        key={item}
+                        className="rounded-md px-2 py-1 text-[10px] font-medium"
+                        style={idx === 0 ? { backgroundColor: `${activeDemo.accent}44`, color: '#fff' } : { color: 'rgba(255,255,255,0.65)' }}
+                      >
+                        {item}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="p-5 transition-colors duration-300" style={{ backgroundColor: activeDemo.bg }}>
+                    <div className="rounded-xl p-4 text-white mb-4 transition-colors duration-300" style={{ background: `linear-gradient(135deg, ${activeDemo.sidebar}, ${activeDemo.accent})` }}>
+                      <p className="text-[10px] uppercase tracking-wider opacity-80">Official Portal</p>
+                      <p className="text-lg font-extrabold mt-0.5">Learn with {activeDemo.name}</p>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2.5">
+                      {['Courses', 'Mock Exams', 'Certificates'].map((c) => (
+                        <div key={c} className="rounded-lg bg-white border border-slate-200 p-3">
+                          <div className="h-1.5 w-8 rounded mb-2" style={{ backgroundColor: activeDemo.accent }} />
+                          <p className="text-xs font-bold text-slate-800">{c}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
 
         {/* Trust Strip */}
         <section className="bg-slate-50 border-b border-slate-200 py-8 px-6">

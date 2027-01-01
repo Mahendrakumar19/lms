@@ -1,5 +1,7 @@
 // Exam-only rehearsal service. No production environment file, URL or credentials are used.
 const { randomBytes, randomUUID } = require('node:crypto');
+const { fork } = require('node:child_process');
+const { once } = require('node:events');
 const { readFileSync, writeFileSync } = require('node:fs');
 const { join, resolve } = require('node:path');
 const { monitorEventLoopDelay, performance } = require('node:perf_hooks');
@@ -16,12 +18,20 @@ const distributedPilot = process.argv[3] === 'distributed-pilot' || preseedAttem
 const pilotOrigin = 'https://127.0.0.1:55443';
 const poolLimit = Number(process.argv[4] ?? 24);
 if (!Number.isInteger(poolLimit) || poolLimit < 1 || poolLimit > 56) throw new Error('Invalid isolated database pool limit.');
+const apiCount = Number(process.argv[5] ?? 1);
+const isReplica = process.env.EXAM_STAGE_REPLICA === '1' && typeof process.send === 'function';
+if (![1, 2].includes(apiCount) || (apiCount === 2 && (!distributedPilot || poolLimit < 2)) || (isReplica && apiCount !== 2)) {
+  throw new Error('Two isolated APIs require a distributed fixture and at least two database connections.');
+}
+const processPoolLimit = apiCount === 1 ? poolLimit : isReplica ? Math.floor(poolLimit / 2) : Math.ceil(poolLimit / 2);
+const secondApi = 'http://127.0.0.1:55446';
 Object.assign(process.env, {
   DOTENV_CONFIG_PATH: join(work, 'no-environment-file'),
   DB_HOST: '127.0.0.1', DB_PORT: '55489', DB_NAME: 'exam_stage', DB_USER: 'exam_stage', DB_PASSWORD: '',
-  DB_POOL_MIN: '0', DB_POOL_MAX: String(poolLimit), PGOPTIONS: '', NODE_ENV: 'production',
+  DB_POOL_MIN: '0', DB_POOL_MAX: String(processPoolLimit), PGOPTIONS: '', NODE_ENV: 'production',
   REDIS_URL: 'redis://127.0.0.1:56389/0', ADMIN_MASTER_KEY: '',
-  JWT_ACCESS_SECRET: randomBytes(48).toString('hex'), JWT_REFRESH_SECRET: randomBytes(48).toString('hex'), JWT_ACCESS_EXPIRY: '1h',
+  JWT_ACCESS_SECRET: isReplica ? process.env.JWT_ACCESS_SECRET : randomBytes(48).toString('hex'),
+  JWT_REFRESH_SECRET: randomBytes(48).toString('hex'), JWT_ACCESS_EXPIRY: '1h',
   LIVE_EXAM_REQUIRE_SEB: sebPilot ? 'true' : 'false',
   SEB_PUBLIC_ORIGIN: sebPilot ? pilotOrigin : '',
   SEB_ALLOW_PAGE_PROOF: 'false',
@@ -36,12 +46,7 @@ const { authenticate } = require('../backend/middleware/auth');
 const { snapshotLivePapers } = require('../backend/services/liveExam');
 const exams = require('../backend/routes/exams').default;
 
-async function main() {
-  const total = Number(process.argv[2] ?? 30000);
-  if (!Number.isSafeInteger(total) || total < 1 || total > 30000) throw new Error('Use 1 to 30,000 local synthetic students.');
-  const serverAddress = (await pool.query('SELECT host(inet_server_addr()) AS ip, inet_server_port() AS port, current_database() AS db')).rows[0];
-  if (serverAddress.ip !== '127.0.0.1' || serverAddress.port !== 55489 || serverAddress.db !== 'exam_stage') throw new Error('Isolated database assertion failed.');
-  await initRedis();
+async function seed(total) {
   // The regular backend startup adds this column after Prisma bootstrap.
   await pool.query('ALTER TABLE courses ADD COLUMN IF NOT EXISTS instructor_id VARCHAR(64)');
   // Older disposable fixtures created only key and value for the exam toggle.
@@ -108,11 +113,25 @@ async function main() {
       SELECT gen_random_uuid()::text, $1, key, true FROM unnest($2::text[]) AS key`, [course, keys]);
   }
   if (!(await require('../backend/dbPostgres').lmsDB.getCourseById(course))) throw new Error('Course route preflight failed.');
+  const tokens = candidates.map(userId => signAccessToken({ userId, sessionId: randomUUID(), role: 'student' }));
+  return { course, quiz, schedule, candidates, tokens, answers, attemptIds };
+}
+
+async function main() {
+  const total = Number(process.argv[2] ?? 30000);
+  if (!Number.isSafeInteger(total) || total < apiCount || total > 30000) throw new Error('Use 1 to 30,000 local synthetic students.');
+  const replicaInput = isReplica ? once(process, 'message') : null;
+  const serverAddress = (await pool.query('SELECT host(inet_server_addr()) AS ip, inet_server_port() AS port, current_database() AS db')).rows[0];
+  if (serverAddress.ip !== '127.0.0.1' || serverAddress.port !== 55489 || serverAddress.db !== 'exam_stage') throw new Error('Isolated database assertion failed.');
+  await initRedis();
+  const fixture = isReplica ? (await replicaInput)[0] : await seed(total);
+  const { course, quiz, schedule, candidates, tokens, answers, attemptIds } = fixture;
+  const split = Math.floor(tokens.length / 2);
+  const localTokens = apiCount === 2 && !isReplica ? tokens.slice(0, split) : tokens;
 
   const sockets = new Set();
   const app = express();
-  const tokens = candidates.map(userId => signAccessToken({ userId, sessionId: randomUUID(), role: 'student' }));
-  const arrivalAudit = distributedPilot ? createArrivalAudit({ course, schedule, tokens }) : null;
+  const arrivalAudit = distributedPilot ? createArrivalAudit({ course, schedule, tokens: localTokens }) : null;
   if (arrivalAudit) {
     app.post('/__stage/arrival-plan', express.json({ limit: '2kb' }), (req, res) => {
       try {
@@ -180,6 +199,12 @@ async function main() {
   app.use(compression());
   app.use(express.json({ limit: '256kb' }));
   app.use(generalApiRateLimit);
+  if (distributedPilot) {
+    app.use('/api/exams', (_req, res, next) => {
+      res.setHeader('X-Stage-Routes-Ms', String(Date.now()));
+      next();
+    });
+  }
   app.use('/api/exams', exams);
   if (browserPilot) {
     app.get('/api/auth/profile', authenticate, (req, res) => {
@@ -244,28 +269,59 @@ async function main() {
         key: readFileSync(join(work, 'seb-pilot-tls.key')),
         cert: readFileSync(join(work, 'seb-pilot-tls.pem')),
       }, app).listen(55443, '127.0.0.1')
-      : app.listen(browserPilot || distributedPilot ? 55445 : 0, '127.0.0.1');
+      : app.listen(isReplica ? 55446 : browserPilot || distributedPilot ? 55445 : 0, '127.0.0.1');
     listener.once('error', reject);
     listener.once('listening', () => resolve(listener));
   });
   server.keepAliveTimeout = 30000;
   server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
+  if (distributedPilot) {
+    server.prependListener('request', (_req, res) => {
+      res.setHeader('X-Stage-Headers-Ms', String(Date.now()));
+    });
+  }
+  let replica;
+  let stopping = false;
+  async function stopStage() {
+    if (stopping) return;
+    stopping = true;
+    clearInterval(sample);
+    for (const socket of sockets) socket.destroy();
+    server.close();
+    if (replica?.connected) replica.disconnect();
+    await Promise.all([pool.end(), redis.quit()]);
+  }
   app.post('/__stage/stop', (_req, res) => {
     res.sendStatus(204);
-    setTimeout(async () => {
-      clearInterval(sample);
-      for (const socket of sockets) socket.destroy();
-      server.close();
-      await Promise.all([pool.end(), redis.quit()]);
-    }, 100);
+    setTimeout(() => void stopStage(), 100);
   });
+  if (isReplica) {
+    process.once('disconnect', () => void stopStage());
+    process.send('ready');
+    return;
+  }
+  if (apiCount === 2) {
+    try {
+      replica = fork(__filename, process.argv.slice(2), { env: { ...process.env, EXAM_STAGE_REPLICA: '1' } });
+      const ready = once(replica, 'message', { signal: AbortSignal.timeout(15000) });
+      const exited = once(replica, 'exit').then(() => { throw new Error('Second isolated API exited.'); });
+      replica.send({ course, quiz, schedule, tokens: tokens.slice(split) });
+      const [message] = await Promise.race([ready, exited]);
+      if (message !== 'ready') throw new Error('Second isolated API did not report readiness.');
+    } catch (error) {
+      await stopStage();
+      console.error(error.message);
+      process.exitCode = 1;
+      return;
+    }
+  }
   const fixtureFile = sebPilot ? 'seb-pilot-fixture.json' : browserPilot ? 'browser-pilot-fixture.json'
     : distributedPilot ? 'distributed-pilot-fixture.json' : 'fixture.json';
   writeFileSync(join(work, fixtureFile), JSON.stringify({
     base: sebPilot ? pilotOrigin : `http://127.0.0.1:${server.address().port}`, course, quiz, schedule, tokens, seededAt: new Date().toISOString(),
-    answers, attemptIds,
+    answers, attemptIds, apiTargets: apiCount === 2 ? ['http://127.0.0.1:55445', secondApi] : undefined,
   }), { mode: 0o600 });
-  console.log(`Stage ready. Seeded ${total} candidates, ${questions.length} questions, API at loopback port ${server.address().port}.`);
+  console.log(`Stage ready. Seeded ${total} candidates, ${Object.keys(answers).length} questions, ${apiCount} loopback API process(es).`);
 }
 
 main().catch(async err => {

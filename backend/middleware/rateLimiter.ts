@@ -1,7 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
-import { AuthRequest } from './auth';
+import { AuthRequest, requiredAccessIdentity } from './auth';
 import { checkRateLimit, checkRateLimitSliding } from '../config/redis';
-import { verifyAccessToken } from '../services/jwt';
 
 // Rate limit configurations
 export const rateLimitConfigs = {
@@ -148,12 +147,12 @@ export const rateLimiters = {
 
 const examTraffic = /^\/api\/exams\/(?:live\/[^/]+(?:\/(?:answers|submit|presence))?|modules\/[^/]+\/sessions\/[^/]+\/conduct)\/?$/;
 export const generalApiRateLimit = createRateLimiter(rateLimitConfigs.api, req => {
-  const token = examTraffic.test(req.path) && req.headers.authorization?.startsWith('Bearer ')
-    ? req.headers.authorization.slice(7).trim() : null;
-  if (token) {
+  if (examTraffic.test(req.path) && req.headers.authorization?.startsWith('Bearer ')) {
     try {
-      const payload = verifyAccessToken(token);
-      if (typeof payload.userId === 'string' && payload.userId) return `exam-user:${payload.userId}`;
+      const identity = requiredAccessIdentity(req);
+      if (identity.kind === 'token' && typeof identity.payload.userId === 'string' && identity.payload.userId) {
+        return `exam-user:${identity.payload.userId}`;
+      }
     } catch { /* invalid credentials still share the source IP budget */ }
   }
   return req.ip || 'unknown';

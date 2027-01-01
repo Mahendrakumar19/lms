@@ -22,6 +22,7 @@ export class AuthError extends Error {
 }
 
 type AccessIdentity = { kind: 'master' } | { kind: 'token'; payload: TokenPayload };
+const requestIdentities = new WeakMap<Request, { token: string; second: number; identity: AccessIdentity }>();
 
 function verifyAccessIdentity(token: string): AccessIdentity {
   if (ADMIN_MASTER_KEY && token === ADMIN_MASTER_KEY) {
@@ -39,7 +40,15 @@ function verifyAccessIdentity(token: string): AccessIdentity {
 export function requiredAccessIdentity(req: Request): AccessIdentity {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) throw new AuthError(401, 'No token provided', 'AUTH_MISSING_TOKEN');
-  return verifyAccessIdentity(header.slice(7).trim());
+  const token = header.slice(7).trim();
+  const second = Math.floor(Date.now() / 1000);
+  const cached = requestIdentities.get(req);
+  if (cached?.token === token && cached.second === second) return cached.identity;
+  // The rate limiter and route can share a signature check within the JWT clock tick.
+  // Recheck after crossing a second so expiration is still enforced at admission.
+  const identity = verifyAccessIdentity(token);
+  requestIdentities.set(req, { token, second, identity });
+  return identity;
 }
 
 export async function resolveTokenUser(token: string): Promise<TokenPayload> {

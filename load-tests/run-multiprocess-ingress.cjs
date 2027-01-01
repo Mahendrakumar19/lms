@@ -19,10 +19,13 @@ const generators = Number(process.env.NG_LMS_MULTI_GENERATORS || 2);
 const connections = Number(process.env.NG_LMS_MULTI_CONNECTIONS || 1024);
 const openLoop = process.env.EXAM_LOCAL_OPEN_LOOP !== '0';
 const pipelineDepth = Number(process.env.EXAM_LOCAL_PIPELINE_DEPTH || 1);
+const targets = fixture.apiTargets ?? [base];
 assert(Number.isInteger(generators) && generators >= 2 && generators <= Math.min(8, fixture.tokens.length));
 assert(Number.isInteger(connections) && connections >= 1 && connections <= 4096 && generators * connections <= 8192);
 assert(Number.isInteger(pipelineDepth) && pipelineDepth >= 1 && pipelineDepth <= 16);
 assert(pipelineDepth === 1 || (openLoop && generators * connections * pipelineDepth <= 8192));
+assert.deepEqual(targets, targets.length === 1 ? [base] : [base, 'http://127.0.0.1:55446']);
+assert(targets.length === 1 || generators === targets.length, 'Use one generator per isolated API process.');
 const independent = Array.isArray(fixture.attemptIds);
 const submitOnly = process.env.EXAM_LOCAL_SUBMIT_ONLY === '1';
 assert(!submitOnly || independent);
@@ -31,8 +34,8 @@ const filename = name => join(work, 'multi-ingress-' + timestamp + '-' + name);
 const reportName = process.env.NG_LMS_MULTI_REPORT_NAME ?? 'desktop-exam-multiprocess-ingress.json';
 assert.match(reportName, /^[a-z0-9-]+\.json$/i);
 
-async function control(path, method = 'GET', data) {
-  const response = await fetch(base + '/__stage/' + path, {
+async function control(target, path, method = 'GET', data) {
+  const response = await fetch(target + '/__stage/' + path, {
     method,
     headers: { 'content-type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data),
@@ -42,16 +45,35 @@ async function control(path, method = 'GET', data) {
   if (response.status !== 204) return response.json();
 }
 
+function combineArrivals(audits) {
+  if (audits.length === 1) return audits[0];
+  const phases = {};
+  for (const phase of ['start', 'save', 'submit']) {
+    const first = audits[0].phases[phase];
+    phases[phase] = Object.fromEntries(Object.entries(first).map(([key, value]) => [key,
+      key === 'barrier' ? value : audits.reduce((sum, audit) => sum + audit.phases[phase][key], 0)]));
+  }
+  const complete = audits.every(audit => audit.status === 'complete');
+  return {
+    status: complete ? 'complete' : 'collecting',
+    expected: audits.reduce((sum, audit) => sum + audit.expected, 0),
+    passedIngressWindow: complete && audits.every(audit => audit.passedIngressWindow),
+    phases,
+  };
+}
+
 async function run() {
   const start = Date.now() + 40000;
   const saveToSubmit = Number(process.env.NG_LMS_SAVE_TO_SUBMIT_MS || 85000);
+  const phaseGap = Number(process.env.NG_LMS_PHASE_GAP_MS || 95000);
   assert(Number.isSafeInteger(saveToSubmit) && saveToSubmit >= 10000 && saveToSubmit <= 180000);
+  assert(Number.isSafeInteger(phaseGap) && phaseGap >= 10000 && phaseGap <= 180000);
   const plan = independent ? { start, open: start + 10000, save: start + 20000, submit: start + 20000 + saveToSubmit }
-    : { start, open: start + 95000, save: start + 190000, submit: start + 285000 };
+    : { start, open: start + phaseGap, save: start + 2 * phaseGap, submit: start + 3 * phaseGap };
   const planFile = filename('plan.json');
   writeFileSync(planFile, JSON.stringify(plan));
-  await control('arrival-plan', 'POST', plan);
-  await control('begin', 'POST');
+  await Promise.all(targets.map(target => control(target, 'arrival-plan', 'POST', plan)));
+  await Promise.all(targets.map(target => control(target, 'begin', 'POST')));
   const children = new Set();
   const initialFree = freemem();
   let minimumFree = initialFree;
@@ -65,7 +87,7 @@ async function run() {
     memoryGuardTripped = true;
     for (const child of children) child.kill();
   }, 1000);
-  console.log(JSON.stringify({ generators, connectionsPerGenerator: connections, candidates: fixture.tokens.length, independent, openLoop, pipelineDepth, plan }));
+  console.log(JSON.stringify({ generators, apiProcesses: targets.length, connectionsPerGenerator: connections, candidates: fixture.tokens.length, independent, openLoop, pipelineDepth, plan }));
   let outcomes;
   try {
     outcomes = await Promise.all(Array.from({ length: generators }, (_, index) => {
@@ -74,7 +96,7 @@ async function run() {
       const input = filename('shard-' + (index + 1) + '.json');
       const output = filename('shard-' + (index + 1) + '-results.json');
       writeFileSync(input, JSON.stringify({
-        ...fixture, tokens: fixture.tokens.slice(lower, upper), attemptIds: fixture.attemptIds?.slice(lower, upper),
+        ...fixture, base: targets[index % targets.length], tokens: fixture.tokens.slice(lower, upper), attemptIds: fixture.attemptIds?.slice(lower, upper),
       }), { mode: 0o600 });
       return new Promise((resolve, reject) => {
         const child = spawn(executable, [input, output], { windowsHide: true, env: {
@@ -99,8 +121,11 @@ async function run() {
     for (const child of children) child.kill();
   }
   if (!memoryGuardTripped && outcomes.some(outcome => outcome.code === 0)) await sleep(Math.max(0, plan.submit + 1000 - Date.now()));
-  const arrivals = await control('arrivals');
-  const reconciliation = await control('reconcile');
+  const audits = await Promise.all(targets.map(target => control(target, 'arrivals')));
+  const arrivals = combineArrivals(audits);
+  // The DB reconciliation counts the common schedule once; timing is local to each process.
+  const apiReconciliations = await Promise.all(targets.map(target => control(target, 'reconcile')));
+  const reconciliation = apiReconciliations[0];
   const expected = fixture.tokens.length;
   const counts = reconciliation.counts;
   const passedExamFlow = !independent && outcomes.every(({ report }) => report?.phases.length === 4 &&
@@ -113,7 +138,7 @@ async function run() {
     submitOnly, openLoop, pipelineDepth,
     hardware: { cpu: cpus()[0].model.trim(), logicalCpus: cpus().length, ramBytes: totalmem(), initialFree, minimumFree },
     generators, connectionsPerGenerator: connections, totalConnectionLimit: generators * connections, memoryGuardTripped,
-    arrivals, reconciliation, passedExamFlow, generatorsResults: outcomes,
+    arrivals, reconciliation, apiReconciliations, passedExamFlow, generatorsResults: outcomes,
   };
   writeFileSync(join(work, reportName), JSON.stringify(report, null, 2));
   console.log(JSON.stringify({ arrivals, counts, passedExamFlow, minimumFree, memoryGuardTripped, shardExitCodes: outcomes.map(x => x.code) }));

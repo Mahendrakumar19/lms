@@ -9,6 +9,7 @@ param(
   [string]$RedisExe = 'C:/Program Files/Redis/redis-server.exe',
   [ValidateRange(1, 2048)][int]$Connections = 256,
   [ValidateRange(1, 56)][int]$DatabaseConnections = 24,
+  [ValidateRange(1, 2)][int]$ApiProcesses = 1,
   [switch]$DistributedPilot,
   [switch]$PreseedDistributedAttempts
 )
@@ -29,6 +30,9 @@ Push-Location $root
 try {
   if (@($SebHttps, $BrowserPilot, $DistributedPilot).Where({ $_ }).Count -gt 1) { throw 'Choose one pilot mode.' }
   if ($PreseedDistributedAttempts -and !$DistributedPilot) { throw 'Attempt seeding requires a distributed fixture.' }
+  if ($ApiProcesses -gt 1 -and (!$DistributedPilot -or $Candidates -lt 2 -or $DatabaseConnections -lt 2)) {
+    throw 'Two APIs require a distributed fixture, two candidates and two database connections.'
+  }
   if ($BrowserPilot) {
     $Candidates = 1
     if (!$PilotMinutes) { $PilotMinutes = 10 }
@@ -64,7 +68,7 @@ distinguished_name = subject
   $started = [DateTime]::UtcNow
   $mode = if ($SebHttps) { 'seb-https' } elseif ($BrowserPilot) { 'browser-pilot' }
     elseif ($PreseedDistributedAttempts) { 'distributed-preseed' } elseif ($DistributedPilot) { 'distributed-pilot' } else { 'load' }
-  $api = Start-Process (Get-Command node).Source -ArgumentList '--require','ts-node/register/transpile-only','../load-tests/local-stage.cjs',"$Candidates",$mode,"$DatabaseConnections" -WorkingDirectory "$root/backend" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$stage/readiness-api.log" -RedirectStandardError "$stage/readiness-api-error.log"
+  $api = Start-Process (Get-Command node).Source -ArgumentList '--require','ts-node/register/transpile-only','../load-tests/local-stage.cjs',"$Candidates",$mode,"$DatabaseConnections","$ApiProcesses" -WorkingDirectory "$root/backend" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$stage/readiness-api.log" -RedirectStandardError "$stage/readiness-api-error.log"
   $fixture = if ($SebHttps) { "$stage/seb-pilot-fixture.json" } elseif ($BrowserPilot) { "$stage/browser-pilot-fixture.json" }
     elseif ($DistributedPilot) { "$stage/distributed-pilot-fixture.json" } else { "$stage/fixture.json" }
   for ($i = 0; $i -lt 180; $i++) {

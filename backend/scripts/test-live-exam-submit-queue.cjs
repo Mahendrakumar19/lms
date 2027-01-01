@@ -1,9 +1,10 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { LiveExamSubmitBusy, LiveExamSubmitQueue } = require('../services/liveExamSubmitQueue');
+const { EventEmitter } = require('node:events');
+const { LiveExamBusy, LiveExamQueue, withLiveExamAdmission } = require('../services/liveExamAdmission');
 
 test('submit queue admits FIFO and frees capacity when a waiting request disconnects', async () => {
-  const queue = new LiveExamSubmitQueue(1, 2, 5000);
+  const queue = new LiveExamQueue(1, 2, 5000);
   const signal = new AbortController().signal;
   const disconnected = new AbortController();
   let release;
@@ -12,7 +13,7 @@ test('submit queue admits FIFO and frees capacity when a waiting request disconn
   const first = queue.run(signal, () => held);
   const canceled = queue.run(disconnected.signal, () => assert.fail('A canceled waiter reached the database'));
   const next = queue.run(signal, async () => order.push('next'));
-  await assert.rejects(queue.run(signal, () => assert.fail('Queue accepted more than its capacity')), LiveExamSubmitBusy);
+  await assert.rejects(queue.run(signal, () => assert.fail('Queue accepted more than its capacity')), LiveExamBusy);
   const cancellation = assert.rejects(canceled, { name: 'AbortError' });
   disconnected.abort();
   await cancellation;
@@ -23,12 +24,12 @@ test('submit queue admits FIFO and frees capacity when a waiting request disconn
 });
 
 test('a timed-out waiter is never admitted when the active submission finishes', async () => {
-  const queue = new LiveExamSubmitQueue(1, 1, 20);
+  const queue = new LiveExamQueue(1, 1, 20);
   const signal = new AbortController().signal;
   let release;
   const held = new Promise(resolve => { release = resolve; });
   const first = queue.run(signal, () => held);
-  await assert.rejects(queue.run(signal, () => assert.fail('An expired waiter reached the database')), LiveExamSubmitBusy);
+  await assert.rejects(queue.run(signal, () => assert.fail('An expired waiter reached the database')), LiveExamBusy);
   release();
   await first;
   assert.equal(await queue.run(signal, async () => 'receipt'), 'receipt');
@@ -51,4 +52,48 @@ test('submission retries only the checkout and never repeats attempted work', as
   assert.equal(checkouts, 2);
   assert.equal(calls, 1);
   assert.equal(releases, 1);
+});
+
+test('start, autosave and submit share the checkout budget and drop disconnected waiters', async t => {
+  const { pool } = require('../config/database');
+  const budget = Math.max(1, Math.floor(pool.options.max * 2 / 3));
+  let checkouts = 0;
+  t.mock.method(pool, 'connect', async () => {
+    checkouts++;
+    return { release() {} };
+  });
+  let finishStarts;
+  const hold = new Promise(resolve => { finishStarts = resolve; });
+  const starts = Array.from({ length: budget }, () => withLiveExamAdmission(new EventEmitter(), 'start', () => hold));
+  const saveResponse = new EventEmitter();
+  const save = withLiveExamAdmission(saveResponse, 'save', () => assert.fail('Disconnected autosave entered the DB pool'));
+  const submit = withLiveExamAdmission(new EventEmitter(), 'submit', async () => 'receipt');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(checkouts, budget);
+  const canceled = assert.rejects(save, { name: 'AbortError' });
+  saveResponse.emit('close');
+  await canceled;
+  finishStarts();
+  await Promise.all(starts);
+  assert.equal(await submit, 'receipt');
+  assert.equal(checkouts, budget + 1);
+});
+
+test('a rate-limit identity check does not keep an expired JWT valid across clock ticks', t => {
+  const jwt = require('../services/jwt');
+  const { requiredAccessIdentity } = require('../middleware/auth');
+  const originalVerify = jwt.verifyAccessToken;
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  let current = now;
+  t.mock.method(Date, 'now', () => current);
+  const token = require('jsonwebtoken').sign({ userId: 'fixture' },
+    process.env.JWT_ACCESS_SECRET || 'twelve_edu_access_secret_change_in_production_64chars', { expiresIn: 1 });
+  const verification = t.mock.method(jwt, 'verifyAccessToken', originalVerify);
+  const req = { headers: { authorization: `Bearer ${token}` } };
+  assert.equal(requiredAccessIdentity(req).payload.userId, 'fixture');
+  assert.equal(requiredAccessIdentity(req).payload.userId, 'fixture');
+  assert.equal(verification.mock.callCount(), 1);
+  current += 1000;
+  assert.throws(() => requiredAccessIdentity(req), { code: 'AUTH_TOKEN_EXPIRED' });
+  assert.equal(verification.mock.callCount(), 2);
 });

@@ -1,19 +1,21 @@
 import { timed } from '../config/requestTiming';
+import { pool, withDatabaseConnection } from '../config/database';
+import type { Response } from 'express';
 
-export class LiveExamSubmitBusy extends Error {
+export class LiveExamBusy extends Error {
   constructor() {
-    super('Submission service is busy. Retry to confirm your submission.');
+    super('Exam service is busy. Please retry.');
   }
 }
 
-export class LiveExamSubmitQueue {
+export class LiveExamQueue {
   private active = 0;
   private waiting = new Map<symbol, () => void>();
 
   constructor(private concurrency: number, private capacity: number, private waitMs: number) {}
 
-  async run<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
-    await timed('submitQueueWait', () => this.acquire(signal));
+  async run<T>(signal: AbortSignal, work: () => Promise<T>, timing = 'submitQueueWait'): Promise<T> {
+    await timed(timing, () => this.acquire(signal));
     try {
       signal.throwIfAborted();
       return await work();
@@ -30,7 +32,7 @@ export class LiveExamSubmitQueue {
       this.active++;
       return;
     }
-    if (this.waiting.size >= this.capacity) throw new LiveExamSubmitBusy();
+    if (this.waiting.size >= this.capacity) throw new LiveExamBusy();
 
     return new Promise((resolve, reject) => {
       const key = Symbol();
@@ -45,10 +47,25 @@ export class LiveExamSubmitQueue {
       };
       const timeout = setTimeout(() => {
         cleanup();
-        reject(new LiveExamSubmitBusy());
+        reject(new LiveExamBusy());
       }, this.waitMs);
       signal.addEventListener('abort', abort, { once: true });
       this.waiting.set(key, () => { cleanup(); resolve(); });
     });
+  }
+}
+
+// Start, autosave and submit share a budget and leave connections for other traffic.
+const examQueue = new LiveExamQueue(Math.max(1, Math.floor(pool.options.max * 2 / 3)), 8192, 45000);
+
+export async function withLiveExamAdmission<T>(res: Response, phase: 'start' | 'save' | 'submit', work: () => Promise<T>): Promise<T> {
+  const disconnected = new AbortController();
+  const abort = () => disconnected.abort();
+  res.once('close', abort);
+  try {
+    if (res.destroyed) abort();
+    return await examQueue.run(disconnected.signal, () => withDatabaseConnection(work, disconnected.signal), `${phase}QueueWait`);
+  } finally {
+    res.off('close', abort);
   }
 }

@@ -2,7 +2,8 @@ import { Router, Request, Response } from 'express';
 import { dispatchOrgWebhook } from './integrations';
 import multer from 'multer';
 import { z } from 'zod';
-import { authenticate, AuthRequest } from '../middleware/auth';
+import { authenticate, AuthError, AuthRequest, requiredAccessIdentity, resolveAccessIdentity, sendAuthError } from '../middleware/auth';
+import { DatabaseCheckoutError } from '../config/database';
 import { requireAdmin, requireStudent } from '../middleware/role';
 import { lmsDB, systemDB } from '../dbPostgres';
 import { controlEnabled, systemControls } from '../middleware/systemControls';
@@ -10,6 +11,7 @@ import { examRateLimiters } from '../middleware/rateLimiter';
 import { inOrg, orgOf, resolveCourseExamSchedule } from '../services/tenant';
 import { studentAttempt } from '../services/quizVisibility';
 import { enterLiveExam, isLiveQuiz, LiveExamError, livePaperSummaries } from '../services/liveExam';
+import { LiveExamBusy, withLiveExamAdmission } from '../services/liveExamAdmission';
 import liveExamRouter from './liveExam';
 import { verifySebRequest } from '../services/seb';
 
@@ -713,7 +715,30 @@ router.get('/modules/:examId/sessions/:sessionId', authenticate, reqStudent, inO
 });
 
 // POST /api/exams/modules/:examId/sessions/:sessionId/conduct - Start proctored exam session
-router.post('/modules/:examId/sessions/:sessionId/conduct', authenticate, reqStudent, async (req: AuthRequest, res: Response) => {
+router.post('/modules/:examId/sessions/:sessionId/conduct', async (req: AuthRequest, res: Response, next) => {
+  try {
+    const identity = requiredAccessIdentity(req);
+    await withLiveExamAdmission(res, 'start', async () => {
+      req.user = await resolveAccessIdentity(identity);
+      if (res.destroyed) return;
+      if (req.user.role !== 'student') {
+        res.status(401).json({ success: false, error: 'Authentication required' });
+        return;
+      }
+      await conductExam(req, res);
+    });
+  } catch (error) {
+    if (res.destroyed) return;
+    if (error instanceof AuthError) sendAuthError(res, error);
+    else if (error instanceof LiveExamBusy || error instanceof DatabaseCheckoutError) {
+      res.setHeader('Retry-After', '2');
+      res.status(503).json({ success: false, error: 'Exam start is busy. Please retry.',
+        code: error instanceof LiveExamBusy ? 'START_QUEUE_BUSY' : 'START_DB_UNAVAILABLE' });
+    } else next(error);
+  }
+});
+
+async function conductExam(req: AuthRequest, res: Response) {
   try {
     const { examId, sessionId: rawSessionId } = req.params;
     const sessionId = Array.isArray(rawSessionId) ? rawSessionId[0] : rawSessionId;
@@ -792,7 +817,7 @@ router.post('/modules/:examId/sessions/:sessionId/conduct', authenticate, reqStu
   } catch (err: any) {
     res.status(err instanceof LiveExamError ? err.status : 500).json({ success: false, error: err.message });
   }
-});
+}
 
 // Helper middleware for student-required route
 function reqStudent(req: AuthRequest, res: Response, next: Function) {

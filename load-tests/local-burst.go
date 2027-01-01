@@ -49,6 +49,7 @@ type sample struct {
 	Status                int
 	Offered               int64
 	Wire, Ingress, Finish int64
+	Headers, Routes       int64
 	TransportError        string
 	ReusedConnection      bool
 	FailedRequestWritten  bool
@@ -111,7 +112,7 @@ func main() {
 	}
 	if planFile != "" {
 		raw, err := os.ReadFile(planFile)
-		if err != nil || json.Unmarshal(raw, &plan) != nil || cfg.Base != "http://127.0.0.1:55445" ||
+		if err != nil || json.Unmarshal(raw, &plan) != nil || (cfg.Base != "http://127.0.0.1:55445" && cfg.Base != "http://127.0.0.1:55446") ||
 			plan.Start <= time.Now().UnixMilli() || plan.Open <= plan.Start || plan.Save <= plan.Open || plan.Submit <= plan.Save {
 			log.Fatal("multi-process load requires a fresh phase plan for the isolated distributed fixture")
 		}
@@ -315,10 +316,7 @@ func measurePipelinedPhase(host, base string, candidates []candidate, name strin
 	warm, err := prewarm(host, min(connectionCap, len(requests)), &net.Dialer{Timeout: 5 * time.Second}, true)
 	count := len(warm)
 	close(warm)
-	if err != nil || count == 0 {
-		for conn := range warm {
-			conn.Close()
-		}
+	if count == 0 {
 		if len(requests) > 0 {
 			log.Fatalf("could not prewarm the pipeline: %v", err)
 		}
@@ -340,13 +338,23 @@ func measurePipelinedPhase(host, base string, candidates []candidate, name strin
 			runPipeline(conn, requests[from:to], candidates, rows, check, depth, release)
 		}()
 	}
-	time.Sleep(time.Until(release))
+	waitForBarrier(release)
 	close(gate)
 	workers.Wait()
 	stats := summarize(name, rows, time.Since(release))
 	stats["pipelineDepth"] = depth
 	stats["prewarmedConnections"] = count
+	if err != nil {
+		stats["prewarmError"] = err.Error()
+	}
 	return stats
+}
+
+func waitForBarrier(release time.Time) {
+	// Leave one clock tick for the Windows Go and Node wall clocks at the boundary.
+	for time.Now().UnixMilli() <= release.UnixMilli() {
+		time.Sleep(time.Until(release.Add(time.Millisecond)))
+	}
 }
 
 func runPipeline(conn net.Conn, requests []pipelinedRequest, candidates []candidate, rows []sample, check validator, depth int, release time.Time) {
@@ -356,7 +364,24 @@ func runPipeline(conn net.Conn, requests []pipelinedRequest, candidates []candid
 	stop := make(chan struct{})
 	writeDone := make(chan error, 1)
 	go func() {
-		for _, item := range requests {
+		initial := requests[:min(depth, len(requests))]
+		var batch net.Buffers
+		for _, item := range initial {
+			rows[item.index].Offered = time.Since(release).Milliseconds()
+			credits <- struct{}{}
+			batch = append(batch, item.wire)
+		}
+		conn.SetWriteDeadline(time.Now().Add(ioTimeout))
+		if _, err := batch.WriteTo(conn); err != nil {
+			conn.Close()
+			writeDone <- err
+			return
+		}
+		written := time.Since(release).Milliseconds()
+		for _, item := range initial {
+			rows[item.index].Wire = written
+		}
+		for _, item := range requests[len(initial):] {
 			row := &rows[item.index]
 			row.Offered = time.Since(release).Milliseconds()
 			select {
@@ -475,7 +500,7 @@ func runPhase(client *http.Client, base string, candidates []candidate, build op
 			}
 		}()
 	}
-	time.Sleep(time.Until(released))
+	waitForBarrier(released)
 	close(gate)
 	workers.Wait()
 	return rows
@@ -506,14 +531,14 @@ func runOpenLoopPhase(client *http.Client, base string, candidates []candidate, 
 			sendCandidate(client, req, candidate, row, validate, released, retryStart)
 		}()
 	}
-	time.Sleep(time.Until(released))
+	waitForBarrier(released)
 	close(gate)
 	workers.Wait()
 	return rows
 }
 
 func prepareCandidate(base string, candidate *candidate, row *sample, build operation) *http.Request {
-	*row = sample{Offered: -1, Wire: -1, Ingress: -1, Finish: -1}
+	*row = sample{Offered: -1, Wire: -1, Ingress: -1, Finish: -1, Headers: -1, Routes: -1}
 	if candidate.Failed {
 		return nil
 	}
@@ -575,8 +600,13 @@ func sendCandidate(client *http.Client, req *http.Request, candidate *candidate,
 func finishCandidate(response *http.Response, candidate *candidate, row *sample, validate validator, released time.Time) {
 	defer response.Body.Close()
 	row.Status = response.StatusCode
-	if serverTime, err := strconv.ParseInt(response.Header.Get("X-Stage-Ingress-Ms"), 10, 64); err == nil {
-		row.Ingress = serverTime - released.UnixMilli()
+	for name, destination := range map[string]*int64{
+		"X-Stage-Headers-Ms": &row.Headers,
+		"X-Stage-Ingress-Ms": &row.Ingress, "X-Stage-Routes-Ms": &row.Routes,
+	} {
+		if serverTime, err := strconv.ParseInt(response.Header.Get(name), 10, 64); err == nil {
+			*destination = serverTime - released.UnixMilli()
+		}
 	}
 	var payload struct {
 		Success bool
@@ -624,6 +654,9 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 	wire := make([]int64, 0, len(samples))
 	ingress := make([]int64, 0, len(samples))
 	firstWaveIngress := make([]int64, 0)
+	firstWaveHeaders := make([]int64, 0)
+	headersToIngress := make([]int64, 0)
+	ingressToRoutes := make([]int64, 0)
 	finish := make([]int64, 0, len(samples))
 	response := make([]int64, 0, len(samples))
 	counts := map[int]int{}
@@ -635,6 +668,7 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 	inFirstSecond := 0
 	offeredFirstSecond, wroteFirstSecond := 0, 0
 	firstWaveLate := 0
+	firstWaveNodeHeaders := 0
 	for _, row := range samples {
 		counts[row.Status]++
 		if row.HTTPError != "" {
@@ -671,6 +705,16 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 			}
 			if row.Wire >= 0 && row.Wire < 1000 {
 				firstWaveIngress = append(firstWaveIngress, row.Ingress)
+				if row.Headers >= 0 {
+					firstWaveHeaders = append(firstWaveHeaders, row.Headers)
+					if row.Headers < 1000 {
+						firstWaveNodeHeaders++
+					}
+					headersToIngress = append(headersToIngress, row.Ingress-row.Headers)
+				}
+				if row.Routes >= 0 {
+					ingressToRoutes = append(ingressToRoutes, row.Routes-row.Ingress)
+				}
 				if row.Ingress >= 1000 {
 					firstWaveLate++
 				}
@@ -686,7 +730,10 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 	return map[string]any{"operation": name, "codes": counts, "arrivedWithin1s": inFirstSecond, "wallMs": duration.Milliseconds(),
 		"offeredWithin1s": offeredFirstSecond, "wroteWithin1s": wroteFirstSecond, "offeredMs": percentiles(offered),
 		"firstSecondWritesArrivedLate": firstWaveLate, "firstSecondWritesArrivalMs": percentiles(firstWaveIngress),
-		"httpErrors": httpErrors, "transportErrors": transportErrors, "reusedConnectionFailures": reusedFailures, "writtenRequestFailures": writtenFailures, "startRetries": startRetries,
+		"firstSecondWritesNodeHeadersMs":   percentiles(firstWaveHeaders),
+		"firstSecondWritesHeadersInWindow": firstWaveNodeHeaders, "firstSecondWritesHeadersToIngressMs": percentiles(headersToIngress),
+		"firstSecondWritesIngressToRoutesMs": percentiles(ingressToRoutes),
+		"httpErrors":                         httpErrors, "transportErrors": transportErrors, "reusedConnectionFailures": reusedFailures, "writtenRequestFailures": writtenFailures, "startRetries": startRetries,
 		"dispatchMs": percentiles(wire), "serverArrivalMs": percentiles(ingress), "completedSinceBarrierMs": percentiles(finish),
 		"responseAfterDispatchMs": percentiles(response)}
 }

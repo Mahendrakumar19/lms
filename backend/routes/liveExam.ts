@@ -4,13 +4,11 @@ import { authenticate, AuthError, AuthRequest, requiredAccessIdentity, resolveAc
 import { requireRole } from '../middleware/role';
 import { getLiveExam, LiveExamError, recordLivePresence, saveLiveExam, submitLiveExam } from '../services/liveExam';
 import { orgOf } from '../services/tenant';
-import { DatabaseCheckoutError, pool, queryOne, withDatabaseConnection } from '../config/database';
+import { DatabaseCheckoutError, queryOne } from '../config/database';
 import { verifySebRequest } from '../services/seb';
-import { LiveExamSubmitBusy, LiveExamSubmitQueue } from '../services/liveExamSubmitQueue';
+import { LiveExamBusy, withLiveExamAdmission } from '../services/liveExamAdmission';
 
 const router = Router();
-// Leave part of the shared pool available for autosave, presence and other requests.
-const submitQueue = new LiveExamSubmitQueue(Math.max(1, Math.floor(pool.options.max * 2 / 3)), 8192, 45000);
 router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 
 const answerDraft = z.object({ revision: z.number().int().nonnegative().max(2147483646),
@@ -36,35 +34,50 @@ async function verifyLiveClient(req: AuthRequest, id: string) {
 router.post('/:attemptId/submit', async (req: AuthRequest, res, next) => {
   // Queue delay must not turn a submission received before the deadline into a fallback.
   const receivedAt = new Date();
-  const disconnected = new AbortController();
-  const abort = () => disconnected.abort();
-  res.once('close', abort);
   try {
     const identity = requiredAccessIdentity(req);
     const id = z.uuid().safeParse(req.params.attemptId);
     const input = submitInput.safeParse(req.body);
     if (!id.success || !input.success) throw new LiveExamError(400, 'Invalid live exam request.');
 
-    const result = await submitQueue.run(disconnected.signal, () => withDatabaseConnection(async () => {
+    const result = await withLiveExamAdmission(res, 'submit', async () => {
       req.user = await resolveAccessIdentity(identity);
       if (req.user.role !== 'student') throw new AuthError(403, 'Access denied. Required role: student', 'AUTH_INSUFFICIENT_ROLE');
       await verifyLiveClient(req, id.data);
       return submitLiveExam(id.data, { userId: req.user.userId, organizationId: orgOf(req) },
         input.data.draft, input.data.events, receivedAt);
-    }, disconnected.signal));
+    });
     if (!res.destroyed) res.json({ success: true, data: result });
   } catch (error) {
     if (res.destroyed) return;
     if (error instanceof AuthError) sendAuthError(res, error);
     else if (error instanceof LiveExamError) res.status(error.status).json({ success: false, error: error.message, code: error.code });
-    else if (error instanceof LiveExamSubmitBusy || error instanceof DatabaseCheckoutError) {
+    else if (error instanceof LiveExamBusy || error instanceof DatabaseCheckoutError) {
       if (error instanceof DatabaseCheckoutError) console.warn('[Live exam] Submission database checkout failed after retry');
       res.setHeader('Retry-After', '2');
       res.status(503).json({ success: false, error: 'Submission service is busy. Retry to confirm your submission.',
-        code: error instanceof LiveExamSubmitBusy ? 'SUBMIT_QUEUE_BUSY' : 'SUBMIT_DB_UNAVAILABLE' });
+        code: error instanceof LiveExamBusy ? 'SUBMIT_QUEUE_BUSY' : 'SUBMIT_DB_UNAVAILABLE' });
     } else next(error);
-  } finally {
-    res.off('close', abort);
+  }
+});
+
+const saveAnswers = handle(answerDraft, saveLiveExam);
+router.put('/:attemptId/answers', async (req: AuthRequest, res, next) => {
+  try {
+    const identity = requiredAccessIdentity(req);
+    await withLiveExamAdmission(res, 'save', async () => {
+      req.user = await resolveAccessIdentity(identity);
+      if (req.user.role !== 'student') throw new AuthError(403, 'Access denied. Required role: student', 'AUTH_INSUFFICIENT_ROLE');
+      if (!res.destroyed) await saveAnswers(req, res, next);
+    });
+  } catch (error) {
+    if (res.destroyed) return;
+    if (error instanceof AuthError) sendAuthError(res, error);
+    else if (error instanceof LiveExamBusy || error instanceof DatabaseCheckoutError) {
+      res.setHeader('Retry-After', '2');
+      res.status(503).json({ success: false, error: 'Autosave is busy. Please retry.',
+        code: error instanceof LiveExamBusy ? 'AUTOSAVE_QUEUE_BUSY' : 'AUTOSAVE_DB_UNAVAILABLE' });
+    } else next(error);
   }
 });
 
@@ -89,7 +102,6 @@ function handle<T>(schema: z.ZodType<T>, action: (id: string, user: { userId: st
 }
 
 router.get('/:attemptId', handle(z.unknown(), getLiveExam));
-router.put('/:attemptId/answers', handle(answerDraft, saveLiveExam));
 router.post('/:attemptId/presence', handle(z.object({ events: proctorEvents }), (id, user, data) => recordLivePresence(id, user, data.events)));
 
 export default router;

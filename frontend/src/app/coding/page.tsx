@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, CheckCircle2, ChevronDown, ChevronRight, Code2, Layers, List, Search, Trophy, Zap } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ChevronDown, ChevronRight, Code2, Layers, List, Search, Star, Trophy, Zap } from 'lucide-react';
 import { codingApi } from '@/services/api';
 
 type Problem = {
@@ -27,6 +27,8 @@ const DIFF_STYLE: Record<string, string> = {
 export default function CodingArenaPage() {
   const [problems, setProblems] = useState<Problem[]>([]);
   const [solvedSet, setSolvedSet] = useState<Set<string>>(new Set());
+  const [bookmarkedSet, setBookmarkedSet] = useState<Set<string>>(new Set());
+  const [onlyBookmarked, setOnlyBookmarked] = useState(false);
   const [contests, setContests] = useState<any[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderRow[]>([]);
   const [difficulty, setDifficulty] = useState('');
@@ -41,12 +43,16 @@ export default function CodingArenaPage() {
       codingApi.getProblems({ difficulty: difficulty || undefined, search: search || undefined }),
       codingApi.getLeaderboard(),
       codingApi.getContests(),
+      codingApi.getMyMeta().catch(() => null),
     ])
-      .then(([p, l, c]) => {
+      .then(([p, l, c, m]) => {
         setProblems(p?.data || []);
         setSolvedSet(new Set(Array.isArray(p?.solvedSlugs) ? p.solvedSlugs : []));
         setLeaderboard(l?.data || []);
         setContests(c?.data || []);
+        if (Array.isArray(m?.data)) {
+          setBookmarkedSet(new Set(m.data.filter((r: any) => r.isBookmarked).map((r: any) => r.slug)));
+        }
       })
       .finally(() => setLoading(false));
   }, [difficulty, search]);
@@ -64,7 +70,9 @@ export default function CodingArenaPage() {
   const med = byDiff('medium');
   const hard = byDiff('hard');
 
-  const grouped = problems.reduce<Record<string, Problem[]>>((acc, p) => {
+  const visibleProblems = onlyBookmarked ? problems.filter((p) => bookmarkedSet.has(p.slug)) : problems;
+
+  const grouped = visibleProblems.reduce<Record<string, Problem[]>>((acc, p) => {
     const key = p.category || 'General';
     if (!acc[key]) acc[key] = [];
     acc[key].push(p);
@@ -191,6 +199,15 @@ export default function CodingArenaPage() {
                   {lvl || 'All'}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setOnlyBookmarked((prev) => !prev)}
+                className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                  onlyBookmarked ? 'border-amber-500/60 bg-amber-500/15 text-amber-300' : 'border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Star className={`size-3.5 ${onlyBookmarked ? 'fill-amber-400 text-amber-400' : ''}`} /> Saved ({bookmarkedSet.size})
+              </button>
               <div className="flex rounded-xl border border-slate-800 bg-slate-900 p-0.5">
                 <button
                   type="button"
@@ -239,6 +256,7 @@ export default function CodingArenaPage() {
                               <div key={p.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 hover:bg-slate-800/30">
                                 <div className="flex items-center gap-3 min-w-0">
                                   <CheckCircle2 className={`size-4 flex-shrink-0 ${done ? 'text-emerald-400' : 'text-slate-700'}`} />
+                                  {bookmarkedSet.has(p.slug) && <Star className="size-3.5 flex-shrink-0 fill-amber-400 text-amber-400" />}
                                   <span className="font-semibold text-sm text-white truncate">{p.title}</span>
                                   <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold capitalize ${DIFF_STYLE[p.difficulty] || DIFF_STYLE.easy}`}>
                                     {p.difficulty}

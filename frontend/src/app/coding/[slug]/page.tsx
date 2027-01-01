@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft, BookOpen, CheckCircle2, Code2, Play, RotateCcw, Send, XCircle } from 'lucide-react';
+import { ArrowLeft, BookOpen, CheckCircle2, Code2, Copy, MessageSquarePlus, Play, RotateCcw, Send, Star, StickyNote, XCircle } from 'lucide-react';
 import { codingApi } from '@/services/api';
 
 type Language = 'javascript' | 'python' | 'cpp' | 'java';
@@ -15,8 +15,15 @@ export default function CodingProblemIDEPage() {
   const [problem, setProblem] = useState<any>(null);
   const [language, setLanguage] = useState<Language>('javascript');
   const [code, setCode] = useState('');
-  const [leftTab, setLeftTab] = useState<'statement' | 'editorial' | 'submissions'>('statement');
+  const [leftTab, setLeftTab] = useState<'statement' | 'editorial' | 'notes' | 'submissions'>('statement');
   const [submissions, setSubmissions] = useState<any[]>([]);
+  const [isBookmarked, setIsBookmarked] = useState(false);
+  const [notes, setNotes] = useState('');
+  const [fontSize, setFontSize] = useState(14);
+  const [toast, setToast] = useState('');
+  const [showFeedback, setShowFeedback] = useState(false);
+  const [fbCategory, setFbCategory] = useState<'bug' | 'test-case' | 'feature' | 'ui'>('bug');
+  const [fbMessage, setFbMessage] = useState('');
   const [running, setRunning] = useState(false);
   const [output, setOutput] = useState<any>(null);
   const [error, setError] = useState('');
@@ -29,6 +36,15 @@ export default function CodingProblemIDEPage() {
         setCode(res.data?.starterCode?.javascript || '// Write function solve(input) here\n');
       })
       .catch((err) => setError(err?.message || 'Problem not found.'));
+    codingApi.getMyMeta()
+      .then((res) => {
+        const match = (res?.data || []).find((m: any) => m.slug === slug);
+        if (match) {
+          setIsBookmarked(Boolean(match.isBookmarked));
+          setNotes(match.notes || '');
+        }
+      })
+      .catch(() => {});
   }, [slug]);
 
   useEffect(() => {
@@ -87,6 +103,57 @@ export default function CodingProblemIDEPage() {
           </select>
           <button
             type="button"
+            title="Bookmark for revision"
+            onClick={async () => {
+              const next = !isBookmarked;
+              setIsBookmarked(next);
+              try {
+                await codingApi.saveMeta(slug, { isBookmarked: next });
+                setToast(next ? 'Saved for revision.' : 'Removed from saved.');
+                setTimeout(() => setToast(''), 2000);
+              } catch {
+                setIsBookmarked(!next);
+                setError('Sign in to bookmark problems.');
+              }
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+          >
+            <Star className={`size-3.5 ${isBookmarked ? 'fill-amber-400 text-amber-400' : ''}`} />
+          </button>
+          <button
+            type="button"
+            title="Copy code"
+            onClick={() => {
+              void navigator.clipboard.writeText(code);
+              setToast('Code copied.');
+              setTimeout(() => setToast(''), 1800);
+            }}
+            className="hidden sm:inline-flex items-center rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+          >
+            <Copy className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Decrease font size"
+            onClick={() => setFontSize((s) => Math.max(12, s - 1))}
+            className="hidden md:inline-flex rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] font-bold text-slate-300 hover:bg-slate-800"
+          >A-</button>
+          <button
+            type="button"
+            title="Increase font size"
+            onClick={() => setFontSize((s) => Math.min(20, s + 1))}
+            className="hidden md:inline-flex rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] font-bold text-slate-300 hover:bg-slate-800"
+          >A+</button>
+          <button
+            type="button"
+            title="Report bug or feedback"
+            onClick={() => setShowFeedback(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+          >
+            <MessageSquarePlus className="size-3.5" />
+          </button>
+          <button
+            type="button"
             title="Reset starter code"
             onClick={() => setCode(problem?.starterCode?.[language] || '')}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
@@ -130,6 +197,13 @@ export default function CodingProblemIDEPage() {
               className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-semibold ${leftTab === 'editorial' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'}`}
             >
               <BookOpen className="size-3" /> Editorial
+            </button>
+            <button
+              type="button"
+              onClick={() => setLeftTab('notes')}
+              className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-semibold ${leftTab === 'notes' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'}`}
+            >
+              <StickyNote className="size-3" /> Notes
             </button>
             <button
               type="button"
@@ -197,6 +271,34 @@ export default function CodingProblemIDEPage() {
               </div>
             )}
 
+            {leftTab === 'notes' && (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-400">Save your personal approach, edge cases, and revision notes for this problem.</p>
+                <textarea
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  rows={10}
+                  placeholder="Write your notes here..."
+                  className="w-full rounded-xl border border-slate-800 bg-slate-900 p-3 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await codingApi.saveMeta(slug, { notes });
+                      setToast('Notes saved.');
+                      setTimeout(() => setToast(''), 2000);
+                    } catch {
+                      setError('Sign in to save personal notes.');
+                    }
+                  }}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-500"
+                >
+                  Save Notes
+                </button>
+              </div>
+            )}
+
             {leftTab === 'submissions' && (
               <div className="space-y-2">
                 {submissions.length === 0 && <p className="text-xs text-slate-400">No submissions yet.</p>}
@@ -228,7 +330,8 @@ export default function CodingProblemIDEPage() {
               }
             }}
             spellCheck={false}
-            className="flex-1 w-full resize-none bg-[#0D1323] p-5 font-mono text-sm leading-relaxed text-sky-100 focus:outline-none"
+            style={{ fontSize: `${fontSize}px` }}
+            className="flex-1 w-full resize-none bg-[#0D1323] p-5 font-mono leading-relaxed text-sky-100 focus:outline-none"
           />
 
           <div className="h-56 border-t border-slate-800 bg-[#0F172A] p-4 overflow-y-auto space-y-2">
@@ -261,6 +364,57 @@ export default function CodingProblemIDEPage() {
           </div>
         </section>
       </div>
+
+      {toast && (
+        <div className="fixed bottom-4 right-4 z-50 rounded-xl border border-emerald-500/40 bg-slate-900 px-4 py-2 text-xs font-semibold text-emerald-300 shadow-xl">
+          {toast}
+        </div>
+      )}
+
+      {showFeedback && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-5 space-y-3">
+            <h2 className="text-sm font-bold text-white">Send Beta Testing Feedback</h2>
+            <select
+              value={fbCategory}
+              onChange={(e) => setFbCategory(e.target.value as any)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+            >
+              <option value="bug">Bug Report</option>
+              <option value="test-case">Test Case Issue</option>
+              <option value="feature">Feature Idea</option>
+              <option value="ui">UI / UX Feedback</option>
+            </select>
+            <textarea
+              value={fbMessage}
+              onChange={(e) => setFbMessage(e.target.value)}
+              rows={4}
+              placeholder="Describe what happened or what we should improve..."
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 text-xs text-white"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setShowFeedback(false)} className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300">Cancel</button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await codingApi.submitFeedback({ problemSlug: slug, category: fbCategory, message: fbMessage.trim() });
+                    setFbMessage('');
+                    setShowFeedback(false);
+                    setToast('Thanks! Feedback submitted.');
+                    setTimeout(() => setToast(''), 2500);
+                  } catch (err: any) {
+                    setError(err?.message || 'Could not send feedback.');
+                  }
+                }}
+                className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-blue-500"
+              >
+                Submit Feedback
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

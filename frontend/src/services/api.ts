@@ -493,6 +493,11 @@ export const codingApi = {
   deleteProblem: (id: string) => fetchWithAuth(`/coding/problems/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   createContest: (data: { title: string; slug: string; description?: string; startAt: string; endAt: string; problemSlugs: string[] }) =>
     fetchWithAuth('/coding/contests', { method: 'POST', body: JSON.stringify(data) }),
+  getMyMeta: () => fetchWithAuth('/coding/meta/me'),
+  saveMeta: (slug: string, data: { isBookmarked?: boolean; notes?: string }) =>
+    fetchWithAuth(`/coding/meta/${encodeURIComponent(slug)}`, { method: 'PUT', body: JSON.stringify(data) }),
+  submitFeedback: (data: { problemSlug?: string; category: 'bug' | 'test-case' | 'feature' | 'ui'; message: string }) =>
+    fetchWithAuth('/coding/feedback', { method: 'POST', body: JSON.stringify(data) }),
 };
 
 export const uploadsApi = {

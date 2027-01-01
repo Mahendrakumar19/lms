@@ -58,6 +58,28 @@ async function ensureCodingSchema(): Promise<void> {
   await execute(`CREATE INDEX IF NOT EXISTS idx_coding_sub_org ON coding_submissions (organization_id, verdict)`);
 
   await execute(`
+    CREATE TABLE IF NOT EXISTS coding_user_meta (
+      user_id VARCHAR(64) NOT NULL,
+      problem_id VARCHAR(64) NOT NULL REFERENCES coding_problems(id) ON DELETE CASCADE,
+      is_bookmarked BOOLEAN NOT NULL DEFAULT false,
+      notes TEXT DEFAULT '',
+      updated_at TIMESTAMP DEFAULT NOW(),
+      PRIMARY KEY (user_id, problem_id)
+    )
+  `);
+
+  await execute(`
+    CREATE TABLE IF NOT EXISTS coding_feedback (
+      id VARCHAR(64) PRIMARY KEY,
+      problem_slug VARCHAR(140),
+      user_id VARCHAR(64),
+      category VARCHAR(40) NOT NULL DEFAULT 'bug',
+      message TEXT NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW()
+    )
+  `);
+
+  await execute(`
     CREATE TABLE IF NOT EXISTS coding_contests (
       id VARCHAR(64) PRIMARY KEY,
       organization_id VARCHAR(64) NOT NULL DEFAULT 'default-org',
@@ -631,6 +653,77 @@ router.post('/contests', authenticate, requireAdmin, async (req: AuthRequest, re
       res.status(409).json({ success: false, error: 'Contest slug already exists.' });
       return;
     }
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/coding/meta/me - User bookmarks & personal notes
+router.get('/meta/me', authenticate, async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureCodingSchema();
+    const rows = await query<any>(
+      `SELECT p.slug, m.is_bookmarked AS "isBookmarked", m.notes, m.updated_at AS "updatedAt"
+       FROM coding_user_meta m
+       JOIN coding_problems p ON p.id = m.problem_id
+       WHERE m.user_id = $1`,
+      [req.user!.userId]
+    );
+    res.json({ success: true, data: rows });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// PUT /api/coding/meta/:slug - Save bookmark or personal note
+router.put('/meta/:slug', authenticate, async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureCodingSchema();
+    const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
+    const problem = await queryOne<{ id: string }>('SELECT id FROM coding_problems WHERE slug = $1', [slug]);
+    if (!problem) {
+      res.status(404).json({ success: false, error: 'Problem not found.' });
+      return;
+    }
+    const isBookmarked = typeof req.body?.isBookmarked === 'boolean' ? req.body.isBookmarked : undefined;
+    const notes = typeof req.body?.notes === 'string' ? req.body.notes.slice(0, 5000) : undefined;
+    await execute(
+      `INSERT INTO coding_user_meta (user_id, problem_id, is_bookmarked, notes, updated_at)
+       VALUES ($1, $2, COALESCE($3, false), COALESCE($4, ''), NOW())
+       ON CONFLICT (user_id, problem_id)
+       DO UPDATE SET
+         is_bookmarked = COALESCE($3, coding_user_meta.is_bookmarked),
+         notes = COALESCE($4, coding_user_meta.notes),
+         updated_at = NOW()`,
+      [req.user!.userId, problem.id, isBookmarked ?? null, notes ?? null]
+    );
+    res.json({ success: true, message: 'Saved.' });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/coding/feedback - Open testing bug report & suggestion box
+router.post('/feedback', optionalAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureCodingSchema();
+    const schema = z.object({
+      problemSlug: z.string().max(140).optional(),
+      category: z.enum(['bug', 'test-case', 'feature', 'ui']).default('bug'),
+      message: z.string().trim().min(5).max(2000),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: parsed.error.issues[0].message });
+      return;
+    }
+    const id = uuidv4();
+    await execute(
+      `INSERT INTO coding_feedback (id, problem_slug, user_id, category, message)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [id, parsed.data.problemSlug || null, req.user?.userId || null, parsed.data.category, parsed.data.message]
+    );
+    res.status(201).json({ success: true, data: { id }, message: 'Thanks for the feedback!' });
+  } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
 });

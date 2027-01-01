@@ -6,14 +6,28 @@ import { useParams } from 'next/navigation';
 import { ArrowLeft, BookOpen, CheckCircle2, Code2, Copy, MessageSquarePlus, Play, RotateCcw, Send, Star, StickyNote, XCircle } from 'lucide-react';
 import { codingApi } from '@/services/api';
 
-type Language = 'javascript' | 'python' | 'cpp' | 'java';
+type LanguageOption = {
+  id: string;
+  label: string;
+  available: boolean;
+  runner: string;
+  defaultTemplate: string;
+};
+
+const FALLBACK_LANGUAGES: LanguageOption[] = [
+  { id: 'javascript', label: 'JavaScript (Node.js)', available: true, runner: 'local-sandbox', defaultTemplate: 'function solve(input) {\n  return null;\n}' },
+  { id: 'python', label: 'Python 3', available: false, runner: 'unconfigured', defaultTemplate: 'def solve(data):\n    return None\n' },
+  { id: 'cpp', label: 'C++ (GCC)', available: false, runner: 'unconfigured', defaultTemplate: '#include <iostream>\nusing namespace std;\nint main() { return 0; }\n' },
+  { id: 'java', label: 'Java (OpenJDK)', available: false, runner: 'unconfigured', defaultTemplate: 'public class Main {\n    public static void main(String[] args) {}\n}\n' },
+];
 
 export default function CodingProblemIDEPage() {
   const params = useParams();
   const slug = typeof params?.slug === 'string' ? params.slug : '';
 
   const [problem, setProblem] = useState<any>(null);
-  const [language, setLanguage] = useState<Language>('javascript');
+  const [languages, setLanguages] = useState<LanguageOption[]>(FALLBACK_LANGUAGES);
+  const [language, setLanguage] = useState<string>('javascript');
   const [code, setCode] = useState('');
   const [leftTab, setLeftTab] = useState<'statement' | 'editorial' | 'notes' | 'submissions'>('statement');
   const [submissions, setSubmissions] = useState<any[]>([]);
@@ -27,6 +41,14 @@ export default function CodingProblemIDEPage() {
   const [running, setRunning] = useState(false);
   const [output, setOutput] = useState<any>(null);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    codingApi.getLanguages()
+      .then((res) => {
+        if (Array.isArray(res?.data) && res.data.length > 0) setLanguages(res.data);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!slug) return;
@@ -90,16 +112,23 @@ export default function CodingProblemIDEPage() {
           <select
             value={language}
             onChange={(e) => {
-              const next = e.target.value as Language;
+              const next = e.target.value;
               setLanguage(next);
-              if (problem?.starterCode?.[next]) setCode(problem.starterCode[next]);
+              const meta = languages.find((l) => l.id === next);
+              const starter = problem?.starterCode?.[next];
+              if (starter && !starter.includes('Requires external runner')) {
+                setCode(starter);
+              } else if (meta?.defaultTemplate) {
+                setCode(meta.defaultTemplate);
+              }
             }}
             className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-200"
           >
-            <option value="javascript">JavaScript (Live Sandbox)</option>
-            <option value="python">Python (Judge0 ready)</option>
-            <option value="cpp">C++ (Judge0 ready)</option>
-            <option value="java">Java (Judge0 ready)</option>
+            {languages.map((lang) => (
+              <option key={lang.id} value={lang.id}>
+                {lang.label} {lang.available ? '(Live)' : '(Runner Setup)'}
+              </option>
+            ))}
           </select>
           <button
             type="button"
@@ -336,6 +365,17 @@ export default function CodingProblemIDEPage() {
 
           <div className="h-56 border-t border-slate-800 bg-[#0F172A] p-4 overflow-y-auto space-y-2">
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Test Results &amp; Console</p>
+            {(() => {
+              const activeLang = languages.find((l) => l.id === language);
+              if (activeLang && !activeLang.available) {
+                return (
+                  <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-200">
+                    {activeLang.label} is ready in the editor, but executing it needs <code className="font-mono">JUDGE0_API_URL</code> (Judge0 CE / RapidAPI) or <code className="font-mono">CODE_RUNNER_URL</code> (self-hosted Piston) configured on the backend. JavaScript runs live right now.
+                  </p>
+                );
+              }
+              return null;
+            })()}
             {error && <p className="rounded-lg bg-rose-500/15 border border-rose-500/30 p-2.5 text-xs text-rose-300">{error}</p>}
             {!output && !error && <p className="text-xs text-slate-500">Click &ldquo;Run Code&rdquo; or &ldquo;Submit&rdquo; to evaluate your solution.</p>}
             {output && (

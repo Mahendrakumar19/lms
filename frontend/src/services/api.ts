@@ -476,6 +476,7 @@ export const integrationsApi = {
 };
 
 export const codingApi = {
+  getLanguages: () => fetchWithAuth('/coding/languages'),
   getProblems: (params?: { difficulty?: string; category?: string; search?: string }) => {
     const q = new URLSearchParams();
     if (params?.difficulty) q.append('difficulty', params.difficulty);
@@ -484,7 +485,7 @@ export const codingApi = {
     return fetchWithAuth(`/coding/problems?${q.toString()}`);
   },
   getProblem: (slug: string) => fetchWithAuth(`/coding/problems/${encodeURIComponent(slug)}`),
-  runCode: (data: { slug: string; language: 'javascript' | 'python' | 'cpp' | 'java'; code: string; mode: 'run' | 'submit' }) =>
+  runCode: (data: { slug: string; language: string; code: string; mode: 'run' | 'submit' }) =>
     fetchWithAuth('/coding/run', { method: 'POST', body: JSON.stringify(data) }),
   getMySubmissions: () => fetchWithAuth('/coding/submissions/me'),
   getLeaderboard: () => fetchWithAuth('/coding/leaderboard'),

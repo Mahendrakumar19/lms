@@ -283,6 +283,254 @@ async function ensureCodingSchema(): Promise<void> {
 }
 
 // Local sandboxed JS runner (1500ms strict timeout per execution)
+const SUPPORTED_LANGUAGES = [
+  {
+    id: 'javascript',
+    label: 'JavaScript (Node.js)',
+    judge0Id: 93,
+    piston: { language: 'javascript', version: '18.15.0' },
+    defaultTemplate: `function solve(input) {\n  // Return your answer here\n  return null;\n}`,
+  },
+  {
+    id: 'typescript',
+    label: 'TypeScript',
+    judge0Id: 94,
+    piston: { language: 'typescript', version: '5.0.3' },
+    defaultTemplate: `import * as fs from 'fs';\n\nconst input = JSON.parse(fs.readFileSync(0, 'utf8') || 'null');\nconsole.log(JSON.stringify(input));\n`,
+  },
+  {
+    id: 'python',
+    label: 'Python 3',
+    judge0Id: 71,
+    piston: { language: 'python', version: '3.10.0' },
+    defaultTemplate: `def solve(data):\n    # Return your answer here\n    return None\n`,
+  },
+  {
+    id: 'cpp',
+    label: 'C++ (GCC)',
+    judge0Id: 54,
+    piston: { language: 'cpp', version: '10.2.0' },
+    defaultTemplate: `#include <iostream>\n#include <string>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    // Read JSON input from stdin and print answer to stdout\n    string line;\n    getline(cin, line);\n    cout << line;\n    return 0;\n}\n`,
+  },
+  {
+    id: 'c',
+    label: 'C (GCC)',
+    judge0Id: 50,
+    piston: { language: 'c', version: '10.2.0' },
+    defaultTemplate: `#include <stdio.h>\n\nint main() {\n    // Read input from stdin and print answer to stdout\n    char buf[4096];\n    if (fgets(buf, sizeof(buf), stdin)) {\n        printf("%s", buf);\n    }\n    return 0;\n}\n`,
+  },
+  {
+    id: 'java',
+    label: 'Java (OpenJDK)',
+    judge0Id: 62,
+    piston: { language: 'java', version: '15.0.2' },
+    defaultTemplate: `import java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner sc = new Scanner(System.in);\n        // Read input from stdin and print answer to stdout\n        if (sc.hasNextLine()) System.out.print(sc.nextLine());\n    }\n}\n`,
+  },
+  {
+    id: 'go',
+    label: 'Go',
+    judge0Id: 60,
+    piston: { language: 'go', version: '1.16.2' },
+    defaultTemplate: `package main\n\nimport (\n    "bufio"\n    "fmt"\n    "os"\n)\n\nfunc main() {\n    in := bufio.NewScanner(os.Stdin)\n    if in.Scan() {\n        fmt.Print(in.Text())\n    }\n}\n`,
+  },
+  {
+    id: 'rust',
+    label: 'Rust',
+    judge0Id: 73,
+    piston: { language: 'rust', version: '1.68.2' },
+    defaultTemplate: `use std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    print!("{}", input.trim());\n}\n`,
+  },
+  {
+    id: 'csharp',
+    label: 'C# (Mono)',
+    judge0Id: 51,
+    piston: { language: 'csharp', version: '6.12.0' },
+    defaultTemplate: `using System;\n\npublic class Program {\n    public static void Main() {\n        var input = Console.In.ReadToEnd().Trim();\n        Console.Write(input);\n    }\n}\n`,
+  },
+  {
+    id: 'kotlin',
+    label: 'Kotlin',
+    judge0Id: 78,
+    piston: { language: 'kotlin', version: '1.8.20' },
+    defaultTemplate: `fun main() {\n    val input = readLine() ?: ""\n    print(input)\n}\n`,
+  },
+  {
+    id: 'php',
+    label: 'PHP',
+    judge0Id: 68,
+    piston: { language: 'php', version: '8.2.3' },
+    defaultTemplate: `<?php\n$input = trim(stream_get_contents(STDIN));\necho $input;\n`,
+  },
+  {
+    id: 'ruby',
+    label: 'Ruby',
+    judge0Id: 72,
+    piston: { language: 'ruby', version: '3.0.1' },
+    defaultTemplate: `input = STDIN.read.strip\nprint input\n`,
+  },
+] as const;
+
+const LANGUAGE_IDS = SUPPORTED_LANGUAGES.map((l) => l.id) as [string, ...string[]];
+const LANGUAGE_MAP = new Map<string, (typeof SUPPORTED_LANGUAGES)[number]>(SUPPORTED_LANGUAGES.map((l) => [l.id, l]));
+
+function getExternalRunnerMode(): 'judge0' | 'piston' | 'none' {
+  if (process.env.JUDGE0_API_URL?.trim()) return 'judge0';
+  if (process.env.CODE_RUNNER_URL?.trim()) return 'piston';
+  return 'none';
+}
+
+function wrapSourceForHarness(language: string, code: string): string {
+  if (language === 'python' && /\bdef\s+solve\s*\(/.test(code) && !/__main__/.test(code)) {
+    return `${code}\n\nimport json as _json, sys as _sys\nif __name__ == "__main__":\n    _raw = _sys.stdin.read().strip()\n    _inp = _json.loads(_raw) if _raw else None\n    _res = solve(_inp)\n    print(_json.dumps(_res, separators=(',', ':')))\n`;
+  }
+  return code;
+}
+
+function outputsMatch(stdout: string, expected: any): { matched: boolean; parsedActual: any } {
+  const trimmed = stdout.trim();
+  const expectedJson = JSON.stringify(expected);
+  try {
+    const parsed = JSON.parse(trimmed);
+    return { matched: JSON.stringify(parsed) === expectedJson, parsedActual: parsed };
+  } catch {
+    const expectedStr = typeof expected === 'string' ? expected.trim() : expectedJson;
+    return { matched: trimmed === expectedStr, parsedActual: trimmed || null };
+  }
+}
+
+async function runExternalTests(
+  language: string,
+  rawCode: string,
+  testCases: { input: any; expected: any; hidden?: boolean }[],
+  timeLimitMs = 2000
+) {
+  const langMeta = LANGUAGE_MAP.get(language);
+  if (!langMeta) throw new Error(`Unsupported language: ${language}`);
+
+  const mode = getExternalRunnerMode();
+  const code = wrapSourceForHarness(language, rawCode);
+  const start = Date.now();
+  const results: { index: number; passed: boolean; expected: any; actual: any; hidden: boolean; error?: string }[] = [];
+  let hasCompileErr = false;
+  let hasTimeout = false;
+  let hasRuntimeErr = false;
+
+  for (let i = 0; i < testCases.length; i++) {
+    const tc = testCases[i];
+    const stdin = JSON.stringify(tc.input);
+
+    if (mode === 'judge0') {
+      const base = process.env.JUDGE0_API_URL!.trim().replace(/\/+$/, '');
+      const url = base.endsWith('/submissions') ? `${base}?base64_encoded=false&wait=true` : `${base}/submissions?base64_encoded=false&wait=true`;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const apiKey = process.env.JUDGE0_API_KEY?.trim();
+      const apiHost = process.env.JUDGE0_API_HOST?.trim();
+      if (apiKey) headers['X-RapidAPI-Key'] = apiKey;
+      if (apiHost) headers['X-RapidAPI-Host'] = apiHost;
+
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          source_code: code,
+          language_id: langMeta.judge0Id,
+          stdin,
+          cpu_time_limit: Math.max(1, Math.min(5, timeLimitMs / 1000)),
+        }),
+      });
+      const data: any = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.message || data?.error || `Judge0 returned HTTP ${resp.status}`);
+      }
+      const statusId = Number(data?.status?.id || 0);
+      const stdout = String(data?.stdout || '');
+      const stderr = String(data?.stderr || data?.compile_output || data?.message || '').trim();
+      if (statusId === 6) {
+        hasCompileErr = true;
+        results.push({ index: i + 1, passed: false, expected: tc.hidden ? '[hidden]' : tc.expected, actual: null, hidden: Boolean(tc.hidden), error: stderr || 'Compilation Error' });
+        break;
+      }
+      if (statusId === 5) {
+        hasTimeout = true;
+        results.push({ index: i + 1, passed: false, expected: tc.hidden ? '[hidden]' : tc.expected, actual: null, hidden: Boolean(tc.hidden), error: 'Time Limit Exceeded' });
+        continue;
+      }
+      if (statusId >= 7 && statusId <= 14) {
+        hasRuntimeErr = true;
+        results.push({ index: i + 1, passed: false, expected: tc.hidden ? '[hidden]' : tc.expected, actual: null, hidden: Boolean(tc.hidden), error: stderr || data?.status?.description || 'Runtime Error' });
+        continue;
+      }
+      const { matched, parsedActual } = outputsMatch(stdout, tc.expected);
+      results.push({
+        index: i + 1,
+        passed: matched,
+        expected: tc.hidden ? '[hidden]' : tc.expected,
+        actual: tc.hidden && !matched ? '[hidden]' : parsedActual,
+        hidden: Boolean(tc.hidden),
+        error: !matched && stderr ? stderr : undefined,
+      });
+    } else {
+      const runnerUrl = process.env.CODE_RUNNER_URL!.trim();
+      const resp = await fetch(runnerUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          language: langMeta.piston.language,
+          version: langMeta.piston.version,
+          files: [{ content: code }],
+          stdin,
+          run_timeout: Math.max(1000, Math.min(5000, timeLimitMs)),
+        }),
+      });
+      const data: any = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.message || `Code runner returned HTTP ${resp.status}`);
+      }
+      const compileStderr = String(data?.compile?.stderr || '').trim();
+      if (data?.compile?.code && data.compile.code !== 0) {
+        hasCompileErr = true;
+        results.push({ index: i + 1, passed: false, expected: tc.hidden ? '[hidden]' : tc.expected, actual: null, hidden: Boolean(tc.hidden), error: compileStderr || 'Compilation Error' });
+        break;
+      }
+      const runStderr = String(data?.run?.stderr || '').trim();
+      const stdout = String(data?.run?.stdout || '');
+      if (data?.run?.signal === 'SIGKILL') {
+        hasTimeout = true;
+        results.push({ index: i + 1, passed: false, expected: tc.hidden ? '[hidden]' : tc.expected, actual: null, hidden: Boolean(tc.hidden), error: 'Time Limit Exceeded' });
+        continue;
+      }
+      if (data?.run?.code && data.run.code !== 0) {
+        hasRuntimeErr = true;
+        results.push({ index: i + 1, passed: false, expected: tc.hidden ? '[hidden]' : tc.expected, actual: null, hidden: Boolean(tc.hidden), error: runStderr || 'Runtime Error' });
+        continue;
+      }
+      const { matched, parsedActual } = outputsMatch(stdout, tc.expected);
+      results.push({
+        index: i + 1,
+        passed: matched,
+        expected: tc.hidden ? '[hidden]' : tc.expected,
+        actual: tc.hidden && !matched ? '[hidden]' : parsedActual,
+        hidden: Boolean(tc.hidden),
+        error: !matched && runStderr ? runStderr : undefined,
+      });
+    }
+  }
+
+  const runtimeMs = Date.now() - start;
+  const passedCount = results.filter((r) => r.passed).length;
+  const verdict = hasCompileErr
+    ? 'COMPILATION_ERROR'
+    : hasTimeout
+    ? 'TIME_LIMIT_EXCEEDED'
+    : hasRuntimeErr
+    ? 'RUNTIME_ERROR'
+    : passedCount === testCases.length
+    ? 'ACCEPTED'
+    : 'WRONG_ANSWER';
+
+  return { verdict, passedCount, totalCount: testCases.length, runtimeMs, results };
+}
+
 function runJavaScriptTests(code: string, testCases: { input: any; expected: any; hidden?: boolean }[], timeoutMs = 1500) {
   const start = Date.now();
   const results: { index: number; passed: boolean; expected: any; actual: any; hidden: boolean; error?: string }[] = [];
@@ -332,6 +580,19 @@ function runJavaScriptTests(code: string, testCases: { input: any; expected: any
 
   return { verdict, passedCount, totalCount: results.length, runtimeMs, results };
 }
+
+// GET /api/coding/languages - Supported languages & runner availability
+router.get('/languages', optionalAuth, async (_req: Request, res: Response) => {
+  const externalMode = getExternalRunnerMode();
+  const data = SUPPORTED_LANGUAGES.map((lang) => ({
+    id: lang.id,
+    label: lang.label,
+    available: lang.id === 'javascript' || externalMode !== 'none',
+    runner: lang.id === 'javascript' ? 'local-sandbox' : externalMode === 'none' ? 'unconfigured' : externalMode,
+    defaultTemplate: lang.defaultTemplate,
+  }));
+  res.json({ success: true, externalRunner: externalMode, data });
+});
 
 // GET /api/coding/problems
 router.get('/problems', optionalAuth, async (req: AuthRequest, res: Response) => {
@@ -383,6 +644,19 @@ router.get('/problems', optionalAuth, async (req: AuthRequest, res: Response) =>
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
+});
+
+// GET /api/coding/languages - Supported languages & runner availability
+router.get('/languages', optionalAuth, async (_req: Request, res: Response) => {
+  const externalMode = getExternalRunnerMode();
+  const data = SUPPORTED_LANGUAGES.map((lang) => ({
+    id: lang.id,
+    label: lang.label,
+    available: lang.id === 'javascript' || externalMode !== 'none',
+    runner: lang.id === 'javascript' ? 'local-sandbox' : externalMode === 'none' ? 'unconfigured' : externalMode,
+    defaultTemplate: lang.defaultTemplate,
+  }));
+  res.json({ success: true, externalRunner: externalMode, data });
 });
 
 // GET /api/coding/problems/:slug
@@ -457,7 +731,7 @@ router.post('/run', authenticate, async (req: AuthRequest, res: Response) => {
     await ensureCodingSchema();
     const schema = z.object({
       slug: z.string().min(1),
-      language: z.enum(['javascript', 'python', 'cpp', 'java']),
+      language: z.enum(LANGUAGE_IDS),
       code: z.string().min(1).max(50000),
       mode: z.enum(['run', 'submit']).default('run'),
     });
@@ -477,54 +751,25 @@ router.post('/run', authenticate, async (req: AuthRequest, res: Response) => {
     const targetTests = mode === 'run' ? allTests.filter((t: any) => !t.hidden) : allTests;
 
     if (language !== 'javascript') {
-      const runnerUrl = process.env.CODE_RUNNER_URL?.trim();
-      if (!runnerUrl) {
+      const externalMode = getExternalRunnerMode();
+      if (externalMode === 'none') {
+        const label = LANGUAGE_MAP.get(language)?.label || language.toUpperCase();
         res.status(501).json({
           success: false,
-          error: `${language.toUpperCase()} execution requires setting CODE_RUNNER_URL (Piston/Judge0 endpoint). JavaScript runs locally out-of-the-box.`,
+          error: `${label} execution requires JUDGE0_API_URL (Judge0 CE / RapidAPI) or CODE_RUNNER_URL (self-hosted Piston) in backend environment variables. JavaScript runs locally out-of-the-box.`,
         });
         return;
       }
-      const start = Date.now();
-      const langVersionMap: Record<string, { lang: string; version: string }> = {
-        python: { lang: 'python', version: '3.10.0' },
-        cpp: { lang: 'cpp', version: '10.2.0' },
-        java: { lang: 'java', version: '15.0.2' },
-      };
-      const meta = langVersionMap[language];
-      const pistonRes = await fetch(runnerUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          language: meta.lang,
-          version: meta.version,
-          files: [{ content: code }],
-          stdin: JSON.stringify(targetTests[0]?.input ?? ''),
-        }),
-      });
-      const pistonData: any = await pistonRes.json().catch(() => ({}));
-      const runtimeMs = Date.now() - start;
-      const stdout = String(pistonData?.run?.stdout || '').trim();
-      const stderr = String(pistonData?.run?.stderr || '').trim();
-      const verdict = stderr ? 'RUNTIME_ERROR' : 'EXECUTED';
+
+      const evalRes = await runExternalTests(language, code, targetTests, Math.min(problem.time_limit_ms || 2000, 5000));
       if (mode === 'submit') {
         await execute(
           `INSERT INTO coding_submissions (id, problem_id, user_id, organization_id, language, code, verdict, passed_count, total_count, runtime_ms, stdout)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $9, $10)`,
-          [uuidv4(), problem.id, req.user!.userId, orgOf(req), language, code, verdict, targetTests.length, runtimeMs, stdout || stderr]
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          [uuidv4(), problem.id, req.user!.userId, orgOf(req), language, code, evalRes.verdict, evalRes.passedCount, evalRes.totalCount, evalRes.runtimeMs, JSON.stringify(evalRes.results[0]?.actual ?? '')]
         );
       }
-      res.json({
-        success: true,
-        data: {
-          mode,
-          verdict,
-          passedCount: 0,
-          totalCount: targetTests.length,
-          runtimeMs,
-          results: [{ index: 1, passed: !stderr, expected: targetTests[0]?.expected, actual: stdout || null, hidden: false, error: stderr || undefined }],
-        },
-      });
+      res.json({ success: true, data: { mode, runner: externalMode, ...evalRes } });
       return;
     }
 

@@ -12,7 +12,7 @@ import { verifyEmailConnection } from './services/email';
 import { redis } from './config/redis';
 import { initializeSocket } from './socket';
 import { generalApiRateLimit, rateLimiters, skipHealthCheck } from './middleware/rateLimiter';
-import { createExamIntake } from './middleware/examIntake';
+import { createExamBodyParser, createExamIntake } from './middleware/examIntake';
 
 // Route modules
 import authRouter from './routes/auth';
@@ -116,15 +116,16 @@ app.use(cors({
 
 // Body parsing with size limits
 app.use(cookieParser());
-app.use(express.json({
-  limit: '1mb', // Reduced from 10mb for security
+const jsonBodyLimit = '1mb';
+app.use(createExamBodyParser(express.json({
+  limit: jsonBodyLimit,
   strict: true,
   inflate: true,
   // The webhook signature covers the exact bytes sent, so keep them for that route only
   verify: (req: any, _res, buf) => {
     if (req.originalUrl?.split('?')[0] === '/api/payments/webhook') req.rawBody = Buffer.from(buf);
   }
-}));
+}), jsonBodyLimit));
 app.use(express.urlencoded({
   extended: false, // Faster parsing, false is safe for our use case
   limit: '1mb'

@@ -126,3 +126,40 @@ test('exam intake yields in bounded batches and preserves parsed submit arrival 
   assert.deepEqual(calls, ['paper', 'submit', 'start']);
   assert.equal(examSubmitReceivedAt(submit), receivedAt);
 });
+
+test('exam body buffering limits pending bytes and releases capacity after a response', async t => {
+  const express = require('express');
+  const { createExamBodyParser, decodeExamBody } = require('../middleware/examIntake');
+  const app = express();
+  const route = '/api/exams/live/attempt/answers';
+  app.use(createExamBodyParser(express.json(), '10kb', 20));
+  let markReady;
+  let release;
+  const ready = new Promise(resolve => { markReady = resolve; });
+  const hold = new Promise(resolve => { release = resolve; });
+  app.put(route, async (req, res, next) => {
+    try {
+      assert.ok(Buffer.isBuffer(req.body));
+      if (req.headers['x-hold']) { markReady(); await hold; }
+      res.json(decodeExamBody(req));
+    } catch (error) { next(error); }
+  });
+  app.post('/other', (req, res) => res.json(req.body));
+  app.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: err.message }));
+  const server = await new Promise(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
+  t.after(() => { release(); server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const call = (body, headers = {}, path = route, method = 'PUT') => fetch(url + path, {
+    method, headers: { 'Content-Type': 'application/json', ...headers }, body,
+  });
+  const first = call('{"revision":1}', { 'x-hold': '1' });
+  await ready;
+  const second = await call('{"revision":2}');
+  assert.equal(second.status, 503);
+  assert.equal((await second.json()).code, 'EXAM_INTAKE_BUSY');
+  release();
+  assert.deepEqual(await (await first).json(), { revision: 1 });
+  assert.deepEqual(await (await call('{"revision":3}')).json(), { revision: 3 });
+  assert.equal((await call('"not an object"')).status, 400);
+  assert.deepEqual(await (await call('{"other":true}', {}, '/other', 'POST')).json(), { other: true });
+});

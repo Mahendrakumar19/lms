@@ -20,8 +20,9 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
   t.mock.method(require('../config/redis'), 'checkRateLimit', async () => ({ allowed: true, remaining: 100, total: 1, resetTime: Date.now() + 60000 }));
   const { signAccessToken } = require('../services/jwt');
   const { razorpay } = require('../services/razorpay');
+  const { createExamBodyParser } = require('../middleware/examIntake');
   const app = express();
-  app.use(express.json({ verify: (req, _res, bytes) => { req.rawBody = bytes; } }));
+  app.use(createExamBodyParser(express.json({ verify: (req, _res, bytes) => { req.rawBody = bytes; } }), '100kb'));
   for (const name of ['payments', 'lms', 'admin', 'quizzes', 'exams', 'plans', 'proctoring', 'auth', 'admissions', 'onboarding', 'integrations', 'chats']) {
     app.use(`/api/${name}`, require(`../routes/${name}`).default);
   }

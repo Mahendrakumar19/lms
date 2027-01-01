@@ -44,7 +44,7 @@ const { requestTiming } = require('../backend/config/requestTiming');
 const { redis, initRedis } = require('../backend/config/redis');
 const { signAccessToken } = require('../backend/services/jwt');
 const { generalApiRateLimit } = require('../backend/middleware/rateLimiter');
-const { createExamIntake } = require('../backend/middleware/examIntake');
+const { createExamBodyParser, createExamIntake } = require('../backend/middleware/examIntake');
 const { authenticate } = require('../backend/middleware/auth');
 const { snapshotLivePapers } = require('../backend/services/liveExam');
 const exams = require('../backend/routes/exams').default;
@@ -200,7 +200,7 @@ async function main() {
     requestTiming.run(timing, next);
   });
   app.use(compression());
-  app.use(express.json({ limit: '256kb' }));
+  app.use(createExamBodyParser(express.json({ limit: '256kb' }), '256kb'));
   app.use(createExamIntake());
   app.use(generalApiRateLimit);
   if (distributedPilot) {

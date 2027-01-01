@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticate, AuthError, AuthRequest, requiredAccessIdentity, resolveAccessIdentity, sendAuthError } from '../middleware/auth';
 import { requireRole } from '../middleware/role';
-import { examSubmitReceivedAt } from '../middleware/examIntake';
+import { decodeExamBody, examSubmitReceivedAt } from '../middleware/examIntake';
 import { getLiveExam, LiveExamError, recordLivePresence, saveLiveExam, submitLiveExam } from '../services/liveExam';
 import { orgOf } from '../services/tenant';
 import { DatabaseCheckoutError, queryOne } from '../config/database';
@@ -38,10 +38,11 @@ router.post('/:attemptId/submit', async (req: AuthRequest, res, next) => {
   try {
     const identity = requiredAccessIdentity(req);
     const id = z.uuid().safeParse(req.params.attemptId);
-    const input = submitInput.safeParse(req.body);
-    if (!id.success || !input.success) throw new LiveExamError(400, 'Invalid live exam request.');
+    if (!id.success) throw new LiveExamError(400, 'Invalid live exam request.');
 
     const result = await withLiveExamAdmission(res, 'submit', async () => {
+      const input = submitInput.safeParse(decodeExamBody(req));
+      if (!input.success) throw new LiveExamError(400, 'Invalid live exam request.');
       req.user = await resolveAccessIdentity(identity);
       if (req.user.role !== 'student') throw new AuthError(403, 'Access denied. Required role: student', 'AUTH_INSUFFICIENT_ROLE');
       await verifyLiveClient(req, id.data);
@@ -69,7 +70,10 @@ router.put('/:attemptId/answers', async (req: AuthRequest, res, next) => {
     await withLiveExamAdmission(res, 'save', async () => {
       req.user = await resolveAccessIdentity(identity);
       if (req.user.role !== 'student') throw new AuthError(403, 'Access denied. Required role: student', 'AUTH_INSUFFICIENT_ROLE');
-      if (!res.destroyed) await saveAnswers(req, res, next);
+      if (!res.destroyed) {
+        decodeExamBody(req);
+        await saveAnswers(req, res, next);
+      }
     });
   } catch (error) {
     if (res.destroyed) return;

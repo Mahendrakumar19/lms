@@ -308,6 +308,7 @@ type pipelinedRequest struct {
 // the wire per connection. The API still authenticates and handles each request.
 func measurePipelinedPhase(host, base string, candidates []candidate, name string, build operation, check validator,
 	connectionCap, depth int, release time.Time, warmLead time.Duration) map[string]any {
+	time.Sleep(time.Until(release.Add(-warmLead)))
 	rows := make([]sample, len(candidates))
 	requests := make([]pipelinedRequest, 0, len(candidates))
 	for index := range candidates {
@@ -316,12 +317,12 @@ func measurePipelinedPhase(host, base string, candidates []candidate, name strin
 			continue
 		}
 		var wire bytes.Buffer
+		wire.Grow(int(req.ContentLength) + 512)
 		if err := req.Write(&wire); err != nil {
 			log.Fatalf("could not serialize a synthetic request: %v", err)
 		}
 		requests = append(requests, pipelinedRequest{req.Method, wire.Bytes(), index})
 	}
-	time.Sleep(time.Until(release.Add(-warmLead)))
 	warm, err := prewarm(host, min(connectionCap, len(requests)), &net.Dialer{Timeout: 5 * time.Second}, true)
 	count := len(warm)
 	close(warm)
@@ -403,10 +404,12 @@ func runPipeline(conn net.Conn, requests []pipelinedRequest, candidates []candid
 			return
 		}
 		written := time.Since(release).Milliseconds()
-		for _, item := range initial {
-			rows[item.index].Wire = written
+		for index := range initial {
+			rows[initial[index].index].Wire = written
+			initial[index].wire = nil
 		}
-		for _, item := range requests[len(initial):] {
+		for index := len(initial); index < len(requests); index++ {
+			item := &requests[index]
 			row := &rows[item.index]
 			row.Offered = time.Since(release).Milliseconds()
 			select {
@@ -422,13 +425,15 @@ func runPipeline(conn net.Conn, requests []pipelinedRequest, candidates []candid
 				return
 			}
 			row.Wire = time.Since(release).Milliseconds()
+			item.wire = nil
 		}
 		writeDone <- nil
 	}()
 	reader := bufio.NewReader(conn)
 	var readError error
 	completed := 0
-	for _, item := range requests {
+	for index := range requests {
+		item := &requests[index]
 		conn.SetReadDeadline(time.Now().Add(ioTimeout))
 		response, err := http.ReadResponse(reader, &http.Request{Method: item.method})
 		if err != nil {

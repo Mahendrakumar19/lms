@@ -64,19 +64,26 @@ export function examSubmitReceivedAt(req: Request): Date {
   return submitTimes.get(req) ?? new Date();
 }
 
-/** Yield between bounded batches of parsed exam requests so HTTP sockets keep draining. */
-export function createExamIntake(waitingLimit = 8192, batchSize = 48) {
+/** Bound downstream work as well as the number of requests released per event-loop turn. */
+export function createExamIntake(waitingLimit = 8192, batchSize = 48, inFlightLimit = 192) {
   const waiting = new Map<Response, () => void>();
   let draining = false;
+  let active = 0;
+
+  function scheduleDrain() {
+    if (draining || !waiting.size || active >= inFlightLimit) return;
+    draining = true;
+    setImmediate(drain);
+  }
 
   function drain() {
-    for (let index = 0; index < batchSize && waiting.size; index++) {
+    for (let index = 0; index < batchSize && waiting.size && active < inFlightLimit; index++) {
       const [response, resume] = waiting.entries().next().value!;
       waiting.delete(response);
       resume();
     }
-    if (waiting.size) setImmediate(drain);
-    else draining = false;
+    draining = false;
+    scheduleDrain();
   }
 
   return (req: Request, res: Response, next: NextFunction) => {
@@ -89,15 +96,40 @@ export function createExamIntake(waitingLimit = 8192, batchSize = 48) {
       return;
     }
     if (phase === 'submit') submitTimes.set(req, new Date());
-    const disconnect = () => waiting.delete(res);
-    res.once('close', disconnect);
+    let admitted = false;
+    const release = () => {
+      waiting.delete(res);
+      res.off('close', release);
+      res.off('finish', release);
+      if (admitted) {
+        admitted = false;
+        active--;
+        scheduleDrain();
+      }
+    };
+    res.once('close', release);
     waiting.set(res, AsyncResource.bind(() => {
-      res.off('close', disconnect);
-      if (!res.destroyed) next();
+      if (res.destroyed) {
+        release();
+        return;
+      }
+      admitted = true;
+      active++;
+      res.once('finish', release);
+      // A completed response can still wait behind a previous HTTP/1 response
+      // on the socket. Release the work slot when the application ends it.
+      const end = res.end;
+      if (typeof end === 'function') {
+        res.end = function (this: Response, ...args: Parameters<Response['end']>) {
+          try {
+            return end.apply(this, args);
+          } finally {
+            release();
+          }
+        } as Response['end'];
+      }
+      next();
     }, 'ExamIntake'));
-    if (!draining) {
-      draining = true;
-      setImmediate(drain);
-    }
+    scheduleDrain();
   };
 }

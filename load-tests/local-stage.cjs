@@ -4,7 +4,7 @@ const { fork } = require('node:child_process');
 const { once } = require('node:events');
 const { readFileSync, writeFileSync } = require('node:fs');
 const { join, resolve } = require('node:path');
-const { monitorEventLoopDelay, performance } = require('node:perf_hooks');
+const { monitorEventLoopDelay, performance, PerformanceObserver } = require('node:perf_hooks');
 const https = require('node:https');
 const express = require('../backend/node_modules/express');
 const compression = require('../backend/node_modules/compression');
@@ -29,6 +29,12 @@ if (!Number.isInteger(apiCount) || apiCount < 1 || apiCount > 4 || (apiCount > 1
 }
 const processPoolLimit = Math.floor(poolLimit / apiCount) + Number(apiIndex < poolLimit % apiCount);
 const apiTargets = Array.from({ length: apiCount }, (_, index) => `http://127.0.0.1:${55445 + index}`);
+const intakeDiagnostic = process.argv[8] === 'intake-diagnostic';
+const compareIntakeWindow = process.argv[8] === 'window-diagnostic';
+const timingSampleEvery = intakeDiagnostic ? (apiIndex % 2 ? 16 : 1) : Number(process.argv[7] ?? 16);
+if (!Number.isInteger(timingSampleEvery) || timingSampleEvery < 1 || timingSampleEvery > 64) throw new Error('Invalid timing sample interval.');
+const semiSpaceMiB = Number(process.execArgv.find(arg => arg.startsWith('--max-semi-space-size='))?.split('=')[1] ?? 0);
+const downstreamLimit = compareIntakeWindow && apiIndex % 2 ? Infinity : processPoolLimit * 4;
 Object.assign(process.env, {
   DOTENV_CONFIG_PATH: join(work, 'no-environment-file'),
   DB_HOST: '127.0.0.1', DB_PORT: '55489', DB_NAME: 'exam_stage', DB_USER: 'exam_stage', DB_PASSWORD: '',
@@ -137,10 +143,12 @@ async function main() {
   const sockets = new Set();
   const app = express();
   const arrivalAudit = distributedPilot ? createArrivalAudit({ course, schedule, tokens: localTokens }) : null;
+  let arrivalPlan;
   if (arrivalAudit) {
     app.post('/__stage/arrival-plan', express.json({ limit: '2kb' }), (req, res) => {
       try {
         arrivalAudit.configure(req.body);
+        arrivalPlan = req.body;
         res.sendStatus(204);
       } catch (error) {
         res.status(400).json({ error: error.message });
@@ -149,12 +157,31 @@ async function main() {
     app.get('/__stage/arrivals', (_req, res) => res.json(arrivalAudit.snapshot()));
   }
   const timings = { start: {}, save: {}, submit: {} };
+  const observed = { start: 0, save: 0, submit: 0 };
+  const gc = Object.fromEntries(Object.keys(timings).map(phase => [phase, { firstSecondMs: 0, firstFiveSecondsMs: 0, events: 0, maxPauseMs: 0 }]));
+  const gcObserver = new PerformanceObserver(list => {
+    if (!arrivalPlan) return;
+    for (const entry of list.getEntries()) {
+      const began = performance.timeOrigin + entry.startTime;
+      const ended = began + entry.duration;
+      for (const [phase, totals] of Object.entries(gc)) {
+        const release = arrivalPlan[phase];
+        const overlap = Math.min(release + 5000, ended) - Math.max(release, began);
+        if (overlap <= 0) continue;
+        totals.firstFiveSecondsMs += overlap;
+        totals.firstSecondMs += Math.max(0, Math.min(release + 1000, ended) - Math.max(release, began));
+        totals.events++;
+        totals.maxPauseMs = Math.max(totals.maxPauseMs, entry.duration);
+      }
+    }
+  });
+  if (distributedPilot) gcObserver.observe({ entryTypes: ['gc'] });
   const lag = monitorEventLoopDelay({ resolution: 20 });
   lag.enable();
   const resources = { poolWaiting: 0, rss: 0, cpu: process.cpuUsage(), began: performance.now(), elu: performance.eventLoopUtilization() };
   const sample = setInterval(() => {
     resources.poolWaiting = Math.max(resources.poolWaiting, pool.waitingCount);
-    resources.rss = Math.max(resources.rss, process.memoryUsage().rss);
+    resources.rss = Math.max(resources.rss, process.memoryUsage.rss());
   }, 25).unref();
   app.post('/__stage/begin', (_req, res) => {
     resources.poolWaiting = 0;
@@ -183,6 +210,7 @@ async function main() {
       eventLoopUtilization: performance.eventLoopUtilization(resources.elu).utilization,
       eventLoopP99Ms: lag.percentile(99) / 1e6, maxPoolWaiters: resources.poolWaiting,
       maxRssMiB: resources.rss / 1048576, connectionLimit: pool.options.max,
+      timingSampleEvery, semiSpaceMiB, downstreamLimit: Number.isFinite(downstreamLimit) ? downstreamLimit : null, gc,
     } });
   });
   app.use((req, res, next) => {
@@ -191,7 +219,7 @@ async function main() {
     arrivalAudit?.record(req.method, req.path, req.headers.authorization, arrival);
     const phase = req.method === 'PUT' && req.path.endsWith('/answers') ? 'save'
       : req.method === 'POST' && (req.path.endsWith('/conduct') ? 'start' : req.path.endsWith('/submit') ? 'submit' : null);
-    if (!phase) return next();
+    if (!phase || observed[phase]++ % timingSampleEvery !== 0) return next();
     const started = performance.now();
     const timing = {};
     res.on('finish', () => {
@@ -204,7 +232,7 @@ async function main() {
   app.use(compression());
   const jsonLimit = 256 * 1024;
   app.use(createExamBodyParser(express.json({ limit: jsonLimit }), jsonLimit));
-  app.use(createExamIntake());
+  app.use(createExamIntake(undefined, undefined, downstreamLimit));
   app.use(generalApiRateLimit);
   if (distributedPilot) {
     app.use('/api/exams', (_req, res, next) => {
@@ -293,6 +321,7 @@ async function main() {
     if (stopping) return;
     stopping = true;
     clearInterval(sample);
+    gcObserver.disconnect();
     for (const socket of sockets) socket.destroy();
     server.close();
     for (const replica of replicas) {
@@ -313,7 +342,9 @@ async function main() {
     try {
       await Promise.all(apiTargets.slice(1).map(async (_target, offset) => {
         const index = offset + 1;
-        const replica = fork(__filename, process.argv.slice(2), { env: { ...process.env, EXAM_STAGE_REPLICA: String(index) } });
+        const execArgv = intakeDiagnostic ? process.execArgv.filter(arg => !arg.startsWith('--max-semi-space-size='))
+          .concat(`--max-semi-space-size=${index >= 2 ? 24 : 8}`) : process.execArgv;
+        const replica = fork(__filename, process.argv.slice(2), { execArgv, env: { ...process.env, EXAM_STAGE_REPLICA: String(index) } });
         replicas.push(replica);
         const ready = once(replica, 'message', { signal: AbortSignal.timeout(45000) });
         const exited = once(replica, 'exit').then(() => { throw new Error(`Isolated API ${index + 1} exited.`); });

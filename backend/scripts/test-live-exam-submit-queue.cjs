@@ -127,6 +127,27 @@ test('exam intake yields in bounded batches and preserves parsed submit arrival 
   assert.equal(examSubmitReceivedAt(submit), receivedAt);
 });
 
+test('exam intake releases downstream slots when responses end or disconnect', async () => {
+  const { createExamIntake } = require('../middleware/examIntake');
+  const admit = createExamIntake(4, 4, 1);
+  const req = { method: 'POST', path: '/api/exams/live/attempt/submit' };
+  const results = [];
+  const replies = Array.from({ length: 4 }, () => new EventEmitter());
+  replies[0].end = function (body) { assert.equal(this, replies[0]); assert.equal(body, 'receipt'); return this; };
+  replies.forEach((res, index) => admit(req, res, () => results.push(index)));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(results, [0]);
+  replies[1].emit('close');
+  assert.equal(replies[0].end('receipt'), replies[0]);
+  replies[0].emit('close');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(results, [0, 2]);
+  replies[2].emit('close');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(results, [0, 2, 3]);
+  replies[3].emit('finish');
+});
+
 test('exam body buffering limits pending bytes and releases capacity after a response', async t => {
   const express = require('express');
   const { createExamBodyParser, decodeExamBody } = require('../middleware/examIntake');

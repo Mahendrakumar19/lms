@@ -10,6 +10,7 @@ import { initializeDatabase, shutdownDatabase, testDBConnection } from './dbPost
 import { seedDatabase } from './scripts/seed';
 import { verifyEmailConnection } from './services/email';
 import { redis } from './config/redis';
+import { pool } from './config/database';
 import { initializeSocket } from './socket';
 import { generalApiRateLimit, rateLimiters, skipHealthCheck } from './middleware/rateLimiter';
 import { createExamBodyParser, createExamIntake } from './middleware/examIntake';
@@ -157,7 +158,7 @@ app.use('/uploads', express.static(uploadsDir, {
 // ============================================
 // GLOBAL RATE LIMITING
 // ============================================
-app.use(createExamIntake());
+app.use(createExamIntake(undefined, undefined, pool.options.max * 4));
 // Apply general API rate limiting to all routes (skip health checks)
 app.use((req, res, next) => {
   if (skipHealthCheck(req)) return next();

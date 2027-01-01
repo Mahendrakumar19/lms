@@ -12,6 +12,10 @@ param(
   [ValidateRange(1, 4)][int]$ApiProcesses = 1,
   [switch]$CompiledApi,
   [ValidateRange(0, 1024)][int]$ApiHeapMiB = 0,
+  [ValidateRange(8, 32)][int]$ApiSemiSpaceMiB = 24,
+  [ValidateRange(1, 64)][int]$TimingSampleEvery = 16,
+  [switch]$IntakeDiagnostic,
+  [switch]$CompareIntakeWindow,
   [switch]$DistributedPilot,
   [switch]$PreseedDistributedAttempts
 )
@@ -36,6 +40,12 @@ try {
     throw 'Multiple APIs require a distributed fixture, one candidate and one database connection per API.'
   }
   if ($ApiHeapMiB -gt 0 -and $ApiHeapMiB -lt 128) { throw 'Use at least 128 MiB for the staging API heap.' }
+  if (($IntakeDiagnostic -or $CompareIntakeWindow) -and (!$DistributedPilot -or $ApiProcesses -ne 4 -or !$ApiHeapMiB)) {
+    throw 'Intake diagnostics require four distributed APIs and a capped heap.'
+  }
+  if ($IntakeDiagnostic -and $CompareIntakeWindow) {
+    throw 'Choose either the heap comparison or the downstream limit comparison.'
+  }
   if ($BrowserPilot) {
     $Candidates = 1
     if (!$PilotMinutes) { $PilotMinutes = 10 }
@@ -72,7 +82,10 @@ distinguished_name = subject
   $mode = if ($SebHttps) { 'seb-https' } elseif ($BrowserPilot) { 'browser-pilot' }
     elseif ($PreseedDistributedAttempts) { 'distributed-preseed' } elseif ($DistributedPilot) { 'distributed-pilot' } else { 'load' }
   $apiArgs = @()
-  if ($ApiHeapMiB) { $apiArgs += "--max-old-space-size=$ApiHeapMiB", '--max-semi-space-size=8' }
+  if ($ApiHeapMiB) {
+    $semiSpace = if ($IntakeDiagnostic) { 8 } else { $ApiSemiSpaceMiB }
+    $apiArgs += "--max-old-space-size=$ApiHeapMiB", "--max-semi-space-size=$semiSpace"
+  }
   if (!$CompiledApi) { $apiArgs += '--require', 'ts-node/register/transpile-only' }
   $apiArgs += '../load-tests/local-stage.cjs', "$Candidates", $mode, "$DatabaseConnections", "$ApiProcesses"
   if ($CompiledApi) {
@@ -80,7 +93,10 @@ distinguished_name = subject
       throw 'Compile the backend with tsc --outDir node_modules/.cache/ng-lms-stage before using -CompiledApi.'
     }
     $apiArgs += 'compiled'
-  }
+  } else { $apiArgs += 'source' }
+  $apiArgs += "$TimingSampleEvery"
+  if ($IntakeDiagnostic) { $apiArgs += 'intake-diagnostic' }
+  if ($CompareIntakeWindow) { $apiArgs += 'window-diagnostic' }
   $api = Start-Process (Get-Command node).Source -ArgumentList $apiArgs -WorkingDirectory "$root/backend" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$stage/readiness-api.log" -RedirectStandardError "$stage/readiness-api-error.log"
   $fixture = if ($SebHttps) { "$stage/seb-pilot-fixture.json" } elseif ($BrowserPilot) { "$stage/browser-pilot-fixture.json" }
     elseif ($DistributedPilot) { "$stage/distributed-pilot-fixture.json" } else { "$stage/fixture.json" }

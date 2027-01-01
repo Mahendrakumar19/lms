@@ -32,7 +32,9 @@ assert.deepEqual(targets, Array.from({ length: targets.length }, (_, index) => `
 assert(targets.length === 1 || generators === targets.length, 'Use one generator per isolated API process.');
 const independent = Array.isArray(fixture.attemptIds);
 const submitOnly = process.env.EXAM_LOCAL_SUBMIT_ONLY === '1';
+const startOnly = process.env.NG_LMS_MULTI_START_ONLY === '1';
 assert(!submitOnly || independent);
+assert(!startOnly || !independent, 'The start diagnostic requires a fresh end-to-end fixture.');
 const timestamp = Date.now();
 const filename = name => join(work, 'multi-ingress-' + timestamp + '-' + name);
 const reportName = process.env.NG_LMS_MULTI_REPORT_NAME ?? 'desktop-exam-multiprocess-ingress.json';
@@ -66,6 +68,13 @@ function combineArrivals(audits) {
   };
 }
 
+function cpuTicks() {
+  return cpus().reduce(({ busy, idle }, { times }) => ({
+    busy: busy + times.user + times.nice + times.sys + times.irq,
+    idle: idle + times.idle,
+  }), { busy: 0, idle: 0 });
+}
+
 async function run() {
   const start = Date.now() + 40000;
   const saveToSubmit = Number(process.env.NG_LMS_SAVE_TO_SUBMIT_MS || 85000);
@@ -86,8 +95,15 @@ async function run() {
   let lastSample = Date.now();
   let maximumSampleGapMs = 0;
   let interrupted = false;
+  let previousCpu = cpuTicks();
+  const hostCpu = [];
   const samples = setInterval(() => {
     const now = Date.now();
+    const cpu = cpuTicks();
+    const busy = cpu.busy - previousCpu.busy;
+    const idle = cpu.idle - previousCpu.idle;
+    if (busy + idle > 0) hostCpu.push({ from: lastSample, at: now, busyPercent: Math.round(100 * busy / (busy + idle)) });
+    previousCpu = cpu;
     maximumSampleGapMs = Math.max(maximumSampleGapMs, now - lastSample);
     lastSample = now;
     const free = freemem();
@@ -114,7 +130,7 @@ async function run() {
           ...process.env, EXAM_LOCAL_BARRIER_FILE: planFile, EXAM_LOCAL_CONNECTIONS: String(connections),
           EXAM_LOCAL_WARM_LEAD_MS: String(8000 + Math.ceil(connections / 8) * 10 + (generators - 1 - index) * 4000),
           EXAM_LOCAL_OPEN_LOOP: openLoop ? '1' : '0', EXAM_LOCAL_PIPELINE_DEPTH: String(pipelineDepth),
-          EXAM_LOCAL_FULL_WAVE: fullWave ? '1' : '0', EXAM_START_ONLY: '0', GOMAXPROCS: fullWave ? '1' : '2',
+          EXAM_LOCAL_FULL_WAVE: fullWave ? '1' : '0', EXAM_START_ONLY: startOnly ? '1' : '0', GOMAXPROCS: fullWave ? '1' : '2',
         } });
         const shard = index + 1;
         children.add(child);
@@ -131,7 +147,7 @@ async function run() {
     clearInterval(samples);
     for (const child of children) child.kill();
   }
-  if (!memoryGuardTripped && !interrupted && outcomes.some(outcome => outcome.code === 0)) {
+  if (!startOnly && !memoryGuardTripped && !interrupted && outcomes.some(outcome => outcome.code === 0)) {
     await sleep(Math.max(0, plan.submit + 1000 - Date.now()));
   }
   const audits = await Promise.all(targets.map(target => control(target, 'arrivals')));
@@ -145,19 +161,24 @@ async function run() {
     report.phases.every(phase => phase.codes['200'] === report.candidates)) &&
     ['started', 'saved', 'submitted', 'grade_rows', 'distinct_candidates'].every(key => counts[key] === expected) &&
     counts.deadline_fallback === 0;
+  const passedStartFlow = startOnly && counts.started === expected && outcomes.every(({ report }) =>
+    report?.phases[0]?.codes['200'] === report?.candidates && report?.phases.length === 1);
+  const hostCpuAtIntake = Object.fromEntries(Object.entries(plan).map(([phase, release]) => [phase,
+    hostCpu.filter(sample => sample.at >= release && sample.from < release + 5000)]));
   const report = {
     mode: 'Independent generator processes on one Windows PC; loopback staging only',
     independentPreseededSaveAndSubmit: independent,
-    submitOnly, openLoop, pipelineDepth, fullWave,
+    submitOnly, startOnly, openLoop, pipelineDepth, fullWave,
     hardware: { cpu: cpus()[0].model.trim(), logicalCpus: cpus().length, ramBytes: totalmem(), initialFree, minimumFree },
     generators, connectionsPerGenerator: connections, totalConnectionLimit: generators * connections,
-    memoryGuardTripped, interrupted, maximumSampleGapMs,
-    arrivals, reconciliation, apiReconciliations, passedExamFlow, generatorsResults: outcomes,
+    memoryGuardTripped, interrupted, maximumSampleGapMs, hostCpuAtIntake,
+    arrivals, reconciliation, apiReconciliations, passedExamFlow, passedStartFlow, generatorsResults: outcomes,
   };
   writeFileSync(join(work, reportName), JSON.stringify(report, null, 2));
-  console.log(JSON.stringify({ arrivals, counts, passedExamFlow, minimumFree, memoryGuardTripped, interrupted, maximumSampleGapMs,
+  console.log(JSON.stringify({ arrivals, counts, passedExamFlow, passedStartFlow, minimumFree, memoryGuardTripped, interrupted, maximumSampleGapMs,
     shardExitCodes: outcomes.map(x => x.code) }));
   if (memoryGuardTripped || interrupted || outcomes.some(outcome => outcome.code !== 0) ||
-      (!independent && (!passedExamFlow || !arrivals.passedIngressWindow))) process.exitCode = 2;
+      (startOnly && (!passedStartFlow || arrivals.phases.start.withinFirstSecond !== expected)) ||
+      (!startOnly && !independent && (!passedExamFlow || !arrivals.passedIngressWindow))) process.exitCode = 2;
 }
 run().catch(error => { console.error(error.message); process.exitCode = 1; });

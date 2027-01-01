@@ -20,6 +20,9 @@ export default function CourseDetailPage() {
   const [loading, setLoading] = useState(true);
   const [enrolling, setEnrolling] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
+  const [accessCode, setAccessCode] = useState('');
+  const [codeBusy, setCodeBusy] = useState(false);
+  const [codeMessage, setCodeMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
 
@@ -188,6 +191,51 @@ export default function CourseDetailPage() {
             >
               {enrolling ? 'Processing...' : isEnrolled ? 'Go to Course Classroom' : 'Enroll Now'}
             </button>
+
+            {!isEnrolled && (
+              <div className="pt-4 border-t border-slate-200 space-y-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Have a batch access code?</p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="Enter code"
+                    value={accessCode}
+                    onChange={(e) => setAccessCode(e.target.value.toUpperCase())}
+                    className="flex-1 min-w-0 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-mono uppercase focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={codeBusy || !accessCode.trim()}
+                    onClick={async () => {
+                      if (!isAuthenticated) {
+                        router.push('/auth/login');
+                        return;
+                      }
+                      setCodeBusy(true);
+                      setCodeMessage(null);
+                      try {
+                        await lmsApi.enrollWithCode(courseId, accessCode.trim());
+                        setIsEnrolled(true);
+                        setCodeMessage({ type: 'ok', text: 'Unlocked! Redirecting to classroom…' });
+                        router.push(`/student/course/${courseId}`);
+                      } catch (err: any) {
+                        setCodeMessage({ type: 'err', text: err?.message || 'Invalid access code.' });
+                      } finally {
+                        setCodeBusy(false);
+                      }
+                    }}
+                    className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {codeBusy ? '…' : 'Unlock'}
+                  </button>
+                </div>
+                {codeMessage && (
+                  <p className={`text-[11px] font-medium ${codeMessage.type === 'ok' ? 'text-emerald-700' : 'text-rose-600'}`}>
+                    {codeMessage.text}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

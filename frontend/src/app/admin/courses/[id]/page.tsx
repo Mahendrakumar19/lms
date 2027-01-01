@@ -18,7 +18,7 @@ import {
   ChevronUp,
   ChevronDown,
 } from 'lucide-react';
-import { adminApi } from '@/services/api';
+import { adminApi, lmsApi } from '@/services/api';
 import {
   Container,
   Card,
@@ -115,6 +115,8 @@ export default function AdminCourseBuilderPage() {
   const [dragged, setDragged] = useState<ReorderItem | null>(null);
   const [reordering, setReordering] = useState(false);
   const [reorderError, setReorderError] = useState('');
+  const [accessCode, setAccessCode] = useState('');
+  const [savingCode, setSavingCode] = useState(false);
 
   // Course settings form
   const [courseForm, setCourseForm] = useState({
@@ -650,6 +652,44 @@ export default function AdminCourseBuilderPage() {
                     </Button>
                   </div>
                 </form>
+
+                {/* Batch / Course Access Code */}
+                <div className="mt-6 pt-5 border-t border-slate-200 space-y-2">
+                  <h3 className="text-sm font-bold text-slate-900">Batch Access Code (Optional)</h3>
+                  <p className="text-xs text-slate-500">
+                    Share this code with private batch students so they can enroll free from the course page or their Student Dashboard. Leave blank &amp; save to disable.
+                  </p>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="flex-1 min-w-[200px]">
+                      <Input
+                        label="Access Code"
+                        placeholder="e.g. BATCH2027"
+                        value={accessCode}
+                        onChange={(e) => setAccessCode(e.target.value.toUpperCase())}
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      loading={savingCode}
+                      onClick={async () => {
+                        setSavingCode(true);
+                        setError(null);
+                        setStatusMessage(null);
+                        try {
+                          const res = await lmsApi.setCourseAccessCode(courseId, accessCode.trim());
+                          setStatusMessage(res.data?.accessCode ? `Access code saved: ${res.data.accessCode}` : 'Access code cleared.');
+                        } catch (err: any) {
+                          setError(err?.message || 'Failed to save access code.');
+                        } finally {
+                          setSavingCode(false);
+                        }
+                      }}
+                    >
+                      Save Code
+                    </Button>
+                  </div>
+                </div>
               </Card>
             ),
           },

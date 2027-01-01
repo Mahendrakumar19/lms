@@ -93,7 +93,7 @@ export default function TenantPortalPage() {
 
       {/* Branded Header */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
+        <div className="mx-auto flex h-16 w-full max-w-[1440px] items-center justify-between gap-4 px-5 sm:px-8 lg:px-12">
           <Link href={`/org/${encodeURIComponent(org.slug)}`} className="flex items-center gap-3 min-w-0">
             {org.logoUrl ? (
               <img src={org.logoUrl} alt={org.name} className="size-9 rounded-xl object-cover flex-shrink-0" />
@@ -108,7 +108,7 @@ export default function TenantPortalPage() {
             </div>
           </Link>
 
-          <nav className="hidden items-center gap-5 md:flex" aria-label="Organization navigation">
+          <nav className="hidden items-center gap-6 md:flex" aria-label="Organization navigation">
             {(cms.headerLinks && cms.headerLinks.length > 0
               ? cms.headerLinks
               : [
@@ -139,22 +139,59 @@ export default function TenantPortalPage() {
       </header>
 
       {/* Hero */}
-      <section className="px-4 py-16 sm:px-6" style={{ background: `linear-gradient(135deg, #0F172A 0%, ${accent} 100%)` }}>
-        <div className="mx-auto max-w-6xl space-y-4">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold" style={{ color: '#FFFFFF' }}>
-            <ShieldCheck className="size-3.5" /> {cms.heroBadge || 'Official Learning & Exam Portal'}
-          </span>
-          <h1 className="max-w-3xl text-3xl font-extrabold tracking-tight sm:text-5xl" style={{ color: '#FFFFFF' }}>
-            {cms.heroTitle || org.name}
-          </h1>
-          <p className="max-w-xl text-sm sm:text-base" style={{ color: 'rgba(255,255,255,0.88)' }}>
-            {cms.heroSubtitle || `Access courses, assessments, and certificates exclusively curated for ${org.name}.`}
-          </p>
+      <section className="px-5 py-16 sm:px-8 lg:px-12 lg:py-20" style={{ background: `linear-gradient(135deg, #0F172A 0%, ${accent} 100%)` }}>
+        <div className="mx-auto grid w-full max-w-[1440px] items-center gap-10 lg:grid-cols-[1.25fr_0.75fr]">
+          <div className="space-y-5">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold" style={{ color: '#FFFFFF' }}>
+              <ShieldCheck className="size-3.5" /> {cms.heroBadge || 'Official Learning & Exam Portal'}
+            </span>
+            <h1 className="max-w-3xl text-3xl font-extrabold tracking-tight sm:text-5xl lg:text-[3.25rem] lg:leading-[1.1]" style={{ color: '#FFFFFF' }}>
+              {cms.heroTitle || org.name}
+            </h1>
+            <p className="max-w-2xl text-sm sm:text-base lg:text-lg" style={{ color: 'rgba(255,255,255,0.88)' }}>
+              {cms.heroSubtitle || `Access courses, assessments, and certificates exclusively curated for ${org.name}.`}
+            </p>
+            <div className="flex flex-wrap gap-3 pt-2">
+              <a
+                href="#courses"
+                className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-sm font-bold shadow-sm transition hover:bg-slate-100"
+                style={{ color: '#0F172A' }}
+              >
+                Explore Courses <ArrowRight className="size-4" />
+              </a>
+              <Link
+                href="/auth/login"
+                className="inline-flex items-center rounded-xl border border-white/35 bg-white/10 px-5 py-2.5 text-sm font-semibold backdrop-blur transition hover:bg-white/20"
+                style={{ color: '#FFFFFF' }}
+              >
+                Student Sign In
+              </Link>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 rounded-2xl border border-white/20 bg-white/10 p-5 backdrop-blur-md">
+            <div className="rounded-xl bg-white/10 p-4">
+              <p className="text-2xl font-extrabold" style={{ color: '#FFFFFF' }}>{courses.length}</p>
+              <p className="mt-0.5 text-xs" style={{ color: 'rgba(255,255,255,0.8)' }}>Published Courses</p>
+            </div>
+            <div className="rounded-xl bg-white/10 p-4">
+              <p className="text-2xl font-extrabold" style={{ color: '#FFFFFF' }}>24/7</p>
+              <p className="mt-0.5 text-xs" style={{ color: 'rgba(255,255,255,0.8)' }}>Portal Access</p>
+            </div>
+            <div className="rounded-xl bg-white/10 p-4">
+              <p className="text-2xl font-extrabold" style={{ color: '#FFFFFF' }}>Live</p>
+              <p className="mt-0.5 text-xs" style={{ color: 'rgba(255,255,255,0.8)' }}>Classes &amp; Exams</p>
+            </div>
+            <div className="rounded-xl bg-white/10 p-4">
+              <p className="text-2xl font-extrabold" style={{ color: '#FFFFFF' }}>QR</p>
+              <p className="mt-0.5 text-xs" style={{ color: 'rgba(255,255,255,0.8)' }}>Verified Certificates</p>
+            </div>
+          </div>
         </div>
       </section>
 
       {/* Courses Catalog (ONLY this org's published courses) */}
-      <main id="courses" className="mx-auto max-w-6xl px-4 py-12 sm:px-6">
+      <main id="courses" className="mx-auto w-full max-w-[1440px] px-5 py-12 sm:px-8 lg:px-12">
         <div className="mb-6 flex items-center justify-between">
           <h2 className="flex items-center gap-2 text-xl font-bold text-slate-900">
             <BookOpen className="size-5" style={{ color: accent }} /> Published Courses &amp; Exams ({courses.length})
@@ -166,7 +203,7 @@ export default function TenantPortalPage() {
             No published courses or exams are available yet for {org.name}.
           </div>
         ) : (
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {courses.map((course) => (
               <Link
                 key={course.id}
@@ -201,10 +238,26 @@ export default function TenantPortalPage() {
 
       {/* Optional About Section */}
       {(cms.aboutTitle || cms.aboutText) && (
-        <section id="about" className="border-t border-slate-200 bg-white px-4 py-12 sm:px-6">
-          <div className="mx-auto max-w-6xl space-y-3">
-            <h2 className="text-xl font-bold text-slate-900">{cms.aboutTitle || `About ${org.name}`}</h2>
-            {cms.aboutText && <p className="max-w-3xl text-sm leading-relaxed text-slate-600">{cms.aboutText}</p>}
+        <section id="about" className="border-t border-slate-200 bg-white px-5 py-12 sm:px-8 lg:px-12">
+          <div className="mx-auto grid w-full max-w-[1440px] gap-8 lg:grid-cols-[1.2fr_0.8fr]">
+            <div className="space-y-3">
+              <h2 className="text-xl font-bold text-slate-900">{cms.aboutTitle || `About ${org.name}`}</h2>
+              {cms.aboutText && <p className="max-w-3xl text-sm leading-relaxed text-slate-600">{cms.aboutText}</p>}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <p className="text-xs font-bold uppercase tracking-wide" style={{ color: accent }}>Structured</p>
+                <p className="mt-1 text-xs text-slate-600">Guided modules, lessons &amp; quizzes.</p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <p className="text-xs font-bold uppercase tracking-wide" style={{ color: accent }}>Exam Ready</p>
+                <p className="mt-1 text-xs text-slate-600">Timed mock tests &amp; instant analytics.</p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <p className="text-xs font-bold uppercase tracking-wide" style={{ color: accent }}>Certified</p>
+                <p className="mt-1 text-xs text-slate-600">Verifiable digital certificates.</p>
+              </div>
+            </div>
           </div>
         </section>
       )}
@@ -212,7 +265,7 @@ export default function TenantPortalPage() {
       {/* 2-Layer Persistent Footer */}
       <footer className="border-t border-slate-200 bg-white">
         {/* Layer 1: Tenant Footer */}
-        <div className="mx-auto grid max-w-6xl gap-8 px-4 py-10 sm:grid-cols-3 sm:px-6">
+        <div className="mx-auto grid w-full max-w-[1440px] gap-8 px-5 py-10 sm:grid-cols-3 sm:px-8 lg:px-12">
           <div className="space-y-3">
             <div className="flex items-center gap-2.5">
               {org.logoUrl ? (
@@ -260,8 +313,8 @@ export default function TenantPortalPage() {
         </div>
 
         {/* Layer 2: Persistent Platform Brand Strip */}
-        <div className="border-t border-slate-100 bg-slate-950 px-4 py-3 text-slate-300">
-          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="border-t border-slate-100 bg-slate-950 px-5 py-3 text-slate-300 sm:px-8 lg:px-12">
+          <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-2 text-[11px]">
             <span>&copy; {new Date().getFullYear()} {org.name}. All rights reserved.</span>
             <Link href="/" className="font-semibold text-white hover:underline">
               Powered by Twelve LMS

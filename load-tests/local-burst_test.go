@@ -27,7 +27,7 @@ func TestPipelineSendsMultipleRequestsBeforeReceivingFirstResponse(t *testing.T)
 		if err := req.Write(&wire); err != nil {
 			t.Fatal(err)
 		}
-		requests = append(requests, pipelinedRequest{req, wire.Bytes(), index})
+		requests = append(requests, pipelinedRequest{req.Method, wire.Bytes(), index})
 	}
 	done := make(chan struct{})
 	go func() {

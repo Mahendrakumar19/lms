@@ -9,7 +9,7 @@ param(
   [string]$RedisExe = 'C:/Program Files/Redis/redis-server.exe',
   [ValidateRange(1, 2048)][int]$Connections = 256,
   [ValidateRange(1, 56)][int]$DatabaseConnections = 24,
-  [ValidateRange(1, 2)][int]$ApiProcesses = 1,
+  [ValidateRange(1, 4)][int]$ApiProcesses = 1,
   [switch]$DistributedPilot,
   [switch]$PreseedDistributedAttempts
 )
@@ -30,8 +30,8 @@ Push-Location $root
 try {
   if (@($SebHttps, $BrowserPilot, $DistributedPilot).Where({ $_ }).Count -gt 1) { throw 'Choose one pilot mode.' }
   if ($PreseedDistributedAttempts -and !$DistributedPilot) { throw 'Attempt seeding requires a distributed fixture.' }
-  if ($ApiProcesses -gt 1 -and (!$DistributedPilot -or $Candidates -lt 2 -or $DatabaseConnections -lt 2)) {
-    throw 'Two APIs require a distributed fixture, two candidates and two database connections.'
+  if ($ApiProcesses -gt 1 -and (!$DistributedPilot -or $Candidates -lt $ApiProcesses -or $DatabaseConnections -lt $ApiProcesses)) {
+    throw 'Multiple APIs require a distributed fixture, one candidate and one database connection per API.'
   }
   if ($BrowserPilot) {
     $Candidates = 1

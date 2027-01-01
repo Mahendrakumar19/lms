@@ -97,6 +97,7 @@ func main() {
 	warmLead := 8 * time.Second
 	planFile := os.Getenv("EXAM_LOCAL_BARRIER_FILE")
 	openLoop := os.Getenv("EXAM_LOCAL_OPEN_LOOP") == "1"
+	fullWave := os.Getenv("EXAM_LOCAL_FULL_WAVE") == "1"
 	depth := 1
 	if value := os.Getenv("EXAM_LOCAL_PIPELINE_DEPTH"); value != "" {
 		depth, err = strconv.Atoi(value)
@@ -107,12 +108,17 @@ func main() {
 	if depth > 1 && connectionCap*depth > 8192 {
 		log.Fatal("pipeline exceeds the isolated in-flight request limit")
 	}
+	if fullWave && (!openLoop || planFile == "" || depth != 1 || len(cfg.Tokens) > 30000) {
+		log.Fatal("full-wave mode requires an isolated phase plan and no fixed pipeline depth")
+	}
 	if openLoop && planFile == "" {
 		log.Fatal("open-loop load requires the isolated distributed stage and an absolute phase plan")
 	}
 	if planFile != "" {
 		raw, err := os.ReadFile(planFile)
-		if err != nil || json.Unmarshal(raw, &plan) != nil || (cfg.Base != "http://127.0.0.1:55445" && cfg.Base != "http://127.0.0.1:55446") ||
+		port, _ := strconv.Atoi(base.Port())
+		if err != nil || json.Unmarshal(raw, &plan) != nil || port < 55445 || port > 55448 ||
+			base.RawQuery != "" || base.Fragment != "" ||
 			plan.Start <= time.Now().UnixMilli() || plan.Open <= plan.Start || plan.Save <= plan.Open || plan.Submit <= plan.Save {
 			log.Fatal("multi-process load requires a fresh phase plan for the isolated distributed fixture")
 		}
@@ -208,6 +214,9 @@ func main() {
 		phaseDepth := 1
 		if phase.Name != "open" {
 			phaseDepth = depth
+			if fullWave {
+				phaseDepth = 0
+			}
 		}
 		stats := measurePhase(client, base.Host, cfg.Base, candidates, phase.Name, phase.Build, phase.Check, connectionCap, release, warmLead, openLoop && phase.Name != "open", phaseDepth)
 		summaries = append(summaries, stats)
@@ -247,7 +256,7 @@ func writeReport(path string, data map[string]any) {
 
 func measurePhase(client *http.Client, host, base string, candidates []candidate, name string,
 	build operation, check validator, connectionCap int, release time.Time, warmLead time.Duration, openLoop bool, depth int) map[string]any {
-	if depth > 1 {
+	if depth != 1 {
 		return measurePipelinedPhase(host, base, candidates, name, build, check, connectionCap, depth, release, warmLead)
 	}
 	var warmCount int
@@ -290,9 +299,9 @@ func measurePhase(client *http.Client, host, base string, candidates []candidate
 }
 
 type pipelinedRequest struct {
-	request *http.Request
-	wire    []byte
-	index   int
+	method string
+	wire   []byte
+	index  int
 }
 
 // This synthetic transport can put more than one independent HTTP request on
@@ -310,7 +319,7 @@ func measurePipelinedPhase(host, base string, candidates []candidate, name strin
 		if err := req.Write(&wire); err != nil {
 			log.Fatalf("could not serialize a synthetic request: %v", err)
 		}
-		requests = append(requests, pipelinedRequest{req, wire.Bytes(), index})
+		requests = append(requests, pipelinedRequest{req.Method, wire.Bytes(), index})
 	}
 	time.Sleep(time.Until(release.Add(-warmLead)))
 	warm, err := prewarm(host, min(connectionCap, len(requests)), &net.Dialer{Timeout: 5 * time.Second}, true)
@@ -324,6 +333,11 @@ func measurePipelinedPhase(host, base string, candidates []candidate, name strin
 		stats["pipelineDepth"] = depth
 		return stats
 	}
+	fullWave := depth == 0
+	if fullWave {
+		// Every request assigned to a socket goes out before waiting for any receipt.
+		depth = (len(requests) + count - 1) / count
+	}
 	var workers sync.WaitGroup
 	gate := make(chan struct{})
 	shard := 0
@@ -331,6 +345,16 @@ func measurePipelinedPhase(host, base string, candidates []candidate, name strin
 		from := shard * len(requests) / count
 		shard++
 		to := shard * len(requests) / count
+		if fullWave {
+			bytesOnSocket := 0
+			for _, request := range requests[from:to] {
+				bytesOnSocket += len(request.wire)
+			}
+			// Queue the initial write in the local kernel without reserving an unbounded buffer.
+			if err := conn.(*net.TCPConn).SetWriteBuffer(min(bytesOnSocket, 256*1024)); err != nil {
+				log.Printf("could not size localhost TCP write buffer: %v", err)
+			}
+		}
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -343,6 +367,7 @@ func measurePipelinedPhase(host, base string, candidates []candidate, name strin
 	workers.Wait()
 	stats := summarize(name, rows, time.Since(release))
 	stats["pipelineDepth"] = depth
+	stats["fullWave"] = fullWave
 	stats["prewarmedConnections"] = count
 	if err != nil {
 		stats["prewarmError"] = err.Error()
@@ -405,7 +430,7 @@ func runPipeline(conn net.Conn, requests []pipelinedRequest, candidates []candid
 	completed := 0
 	for _, item := range requests {
 		conn.SetReadDeadline(time.Now().Add(ioTimeout))
-		response, err := http.ReadResponse(reader, item.request)
+		response, err := http.ReadResponse(reader, &http.Request{Method: item.method})
 		if err != nil {
 			readError = err
 			break

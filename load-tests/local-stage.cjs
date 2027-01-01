@@ -19,12 +19,14 @@ const pilotOrigin = 'https://127.0.0.1:55443';
 const poolLimit = Number(process.argv[4] ?? 24);
 if (!Number.isInteger(poolLimit) || poolLimit < 1 || poolLimit > 56) throw new Error('Invalid isolated database pool limit.');
 const apiCount = Number(process.argv[5] ?? 1);
-const isReplica = process.env.EXAM_STAGE_REPLICA === '1' && typeof process.send === 'function';
-if (![1, 2].includes(apiCount) || (apiCount === 2 && (!distributedPilot || poolLimit < 2)) || (isReplica && apiCount !== 2)) {
-  throw new Error('Two isolated APIs require a distributed fixture and at least two database connections.');
+const apiIndex = typeof process.send === 'function' ? Number(process.env.EXAM_STAGE_REPLICA || 0) : 0;
+const isReplica = apiIndex > 0;
+if (!Number.isInteger(apiCount) || apiCount < 1 || apiCount > 4 || (apiCount > 1 && (!distributedPilot || poolLimit < apiCount)) ||
+    !Number.isInteger(apiIndex) || apiIndex < 0 || apiIndex >= apiCount) {
+  throw new Error('Multiple isolated APIs require a distributed fixture and at least one database connection per API.');
 }
-const processPoolLimit = apiCount === 1 ? poolLimit : isReplica ? Math.floor(poolLimit / 2) : Math.ceil(poolLimit / 2);
-const secondApi = 'http://127.0.0.1:55446';
+const processPoolLimit = Math.floor(poolLimit / apiCount) + Number(apiIndex < poolLimit % apiCount);
+const apiTargets = Array.from({ length: apiCount }, (_, index) => `http://127.0.0.1:${55445 + index}`);
 Object.assign(process.env, {
   DOTENV_CONFIG_PATH: join(work, 'no-environment-file'),
   DB_HOST: '127.0.0.1', DB_PORT: '55489', DB_NAME: 'exam_stage', DB_USER: 'exam_stage', DB_PASSWORD: '',
@@ -127,8 +129,8 @@ async function main() {
   await initRedis();
   const fixture = isReplica ? (await replicaInput)[0] : await seed(total);
   const { course, quiz, schedule, candidates, tokens, answers, attemptIds } = fixture;
-  const split = Math.floor(tokens.length / 2);
-  const localTokens = apiCount === 2 && !isReplica ? tokens.slice(0, split) : tokens;
+  const partition = index => Math.floor(index * tokens.length / apiCount);
+  const localTokens = isReplica ? tokens : tokens.slice(0, partition(1));
 
   const sockets = new Set();
   const app = express();
@@ -271,7 +273,7 @@ async function main() {
         key: readFileSync(join(work, 'seb-pilot-tls.key')),
         cert: readFileSync(join(work, 'seb-pilot-tls.pem')),
       }, app).listen(55443, '127.0.0.1')
-      : app.listen(isReplica ? 55446 : browserPilot || distributedPilot ? 55445 : 0, '127.0.0.1');
+      : app.listen(browserPilot || distributedPilot ? 55445 + apiIndex : 0, '127.0.0.1');
     listener.once('error', reject);
     listener.once('listening', () => resolve(listener));
   });
@@ -282,7 +284,7 @@ async function main() {
       res.setHeader('X-Stage-Headers-Ms', String(Date.now()));
     });
   }
-  let replica;
+  const replicas = [];
   let stopping = false;
   async function stopStage() {
     if (stopping) return;
@@ -290,7 +292,9 @@ async function main() {
     clearInterval(sample);
     for (const socket of sockets) socket.destroy();
     server.close();
-    if (replica?.connected) replica.disconnect();
+    for (const replica of replicas) {
+      if (replica.connected) replica.disconnect();
+    }
     await Promise.all([pool.end(), redis.quit()]);
   }
   app.post('/__stage/stop', (_req, res) => {
@@ -302,14 +306,18 @@ async function main() {
     process.send('ready');
     return;
   }
-  if (apiCount === 2) {
+  if (apiCount > 1) {
     try {
-      replica = fork(__filename, process.argv.slice(2), { env: { ...process.env, EXAM_STAGE_REPLICA: '1' } });
-      const ready = once(replica, 'message', { signal: AbortSignal.timeout(15000) });
-      const exited = once(replica, 'exit').then(() => { throw new Error('Second isolated API exited.'); });
-      replica.send({ course, quiz, schedule, tokens: tokens.slice(split) });
-      const [message] = await Promise.race([ready, exited]);
-      if (message !== 'ready') throw new Error('Second isolated API did not report readiness.');
+      await Promise.all(apiTargets.slice(1).map(async (_target, offset) => {
+        const index = offset + 1;
+        const replica = fork(__filename, process.argv.slice(2), { env: { ...process.env, EXAM_STAGE_REPLICA: String(index) } });
+        replicas.push(replica);
+        const ready = once(replica, 'message', { signal: AbortSignal.timeout(45000) });
+        const exited = once(replica, 'exit').then(() => { throw new Error(`Isolated API ${index + 1} exited.`); });
+        replica.send({ course, quiz, schedule, tokens: tokens.slice(partition(index), partition(index + 1)) });
+        const [message] = await Promise.race([ready, exited]);
+        if (message !== 'ready') throw new Error(`Isolated API ${index + 1} did not report readiness.`);
+      }));
     } catch (error) {
       await stopStage();
       console.error(error.message);
@@ -321,7 +329,7 @@ async function main() {
     : distributedPilot ? 'distributed-pilot-fixture.json' : 'fixture.json';
   writeFileSync(join(work, fixtureFile), JSON.stringify({
     base: sebPilot ? pilotOrigin : `http://127.0.0.1:${server.address().port}`, course, quiz, schedule, tokens, seededAt: new Date().toISOString(),
-    answers, attemptIds, apiTargets: apiCount === 2 ? ['http://127.0.0.1:55445', secondApi] : undefined,
+    answers, attemptIds, apiTargets: apiCount > 1 ? apiTargets : undefined,
   }), { mode: 0o600 });
   console.log(`Stage ready. Seeded ${total} candidates, ${Object.keys(answers).length} questions, ${apiCount} loopback API process(es).`);
 }

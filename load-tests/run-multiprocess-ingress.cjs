@@ -19,12 +19,16 @@ const generators = Number(process.env.NG_LMS_MULTI_GENERATORS || 2);
 const connections = Number(process.env.NG_LMS_MULTI_CONNECTIONS || 1024);
 const openLoop = process.env.EXAM_LOCAL_OPEN_LOOP !== '0';
 const pipelineDepth = Number(process.env.EXAM_LOCAL_PIPELINE_DEPTH || 1);
+const fullWave = process.env.EXAM_LOCAL_FULL_WAVE === '1';
 const targets = fixture.apiTargets ?? [base];
 assert(Number.isInteger(generators) && generators >= 2 && generators <= Math.min(8, fixture.tokens.length));
 assert(Number.isInteger(connections) && connections >= 1 && connections <= 4096 && generators * connections <= 8192);
 assert(Number.isInteger(pipelineDepth) && pipelineDepth >= 1 && pipelineDepth <= 16);
 assert(pipelineDepth === 1 || (openLoop && generators * connections * pipelineDepth <= 8192));
-assert.deepEqual(targets, targets.length === 1 ? [base] : [base, 'http://127.0.0.1:55446']);
+assert(!fullWave || (openLoop && pipelineDepth === 1 && targets.length === generators),
+  'Full-wave load requires one generator per isolated API and no fixed pipeline depth.');
+assert(targets.length >= 1 && targets.length <= 4);
+assert.deepEqual(targets, Array.from({ length: targets.length }, (_, index) => `http://127.0.0.1:${55445 + index}`));
 assert(targets.length === 1 || generators === targets.length, 'Use one generator per isolated API process.');
 const independent = Array.isArray(fixture.attemptIds);
 const submitOnly = process.env.EXAM_LOCAL_SUBMIT_ONLY === '1';
@@ -94,7 +98,7 @@ async function run() {
     interrupted ||= maximumSampleGapMs >= 15000;
     for (const child of children) child.kill();
   }, 1000);
-  console.log(JSON.stringify({ generators, apiProcesses: targets.length, connectionsPerGenerator: connections, candidates: fixture.tokens.length, independent, openLoop, pipelineDepth, plan }));
+  console.log(JSON.stringify({ generators, apiProcesses: targets.length, connectionsPerGenerator: connections, candidates: fixture.tokens.length, independent, openLoop, pipelineDepth, fullWave, plan }));
   let outcomes;
   try {
     outcomes = await Promise.all(Array.from({ length: generators }, (_, index) => {
@@ -110,7 +114,7 @@ async function run() {
           ...process.env, EXAM_LOCAL_BARRIER_FILE: planFile, EXAM_LOCAL_CONNECTIONS: String(connections),
           EXAM_LOCAL_WARM_LEAD_MS: String(8000 + Math.ceil(connections / 8) * 10 + (generators - 1 - index) * 4000),
           EXAM_LOCAL_OPEN_LOOP: openLoop ? '1' : '0', EXAM_LOCAL_PIPELINE_DEPTH: String(pipelineDepth),
-          EXAM_START_ONLY: '0', GOMAXPROCS: '2',
+          EXAM_LOCAL_FULL_WAVE: fullWave ? '1' : '0', EXAM_START_ONLY: '0', GOMAXPROCS: fullWave ? '1' : '2',
         } });
         const shard = index + 1;
         children.add(child);
@@ -144,7 +148,7 @@ async function run() {
   const report = {
     mode: 'Independent generator processes on one Windows PC; loopback staging only',
     independentPreseededSaveAndSubmit: independent,
-    submitOnly, openLoop, pipelineDepth,
+    submitOnly, openLoop, pipelineDepth, fullWave,
     hardware: { cpu: cpus()[0].model.trim(), logicalCpus: cpus().length, ramBytes: totalmem(), initialFree, minimumFree },
     generators, connectionsPerGenerator: connections, totalConnectionLimit: generators * connections,
     memoryGuardTripped, interrupted, maximumSampleGapMs,

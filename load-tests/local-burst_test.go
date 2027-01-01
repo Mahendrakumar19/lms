@@ -1,13 +1,76 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestPipelineSendsMultipleRequestsBeforeReceivingFirstResponse(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	server.SetDeadline(time.Now().Add(5 * time.Second))
+	candidates := []candidate{{Token: "one"}, {Token: "two"}, {Token: "three"}}
+	rows := make([]sample, len(candidates))
+	var requests []pipelinedRequest
+	for index := range candidates {
+		req := prepareCandidate("http://127.0.0.1", &candidates[index], &rows[index],
+			func(*candidate) (string, string, []byte) { return "POST", "/start", []byte("{}") })
+		var wire bytes.Buffer
+		if err := req.Write(&wire); err != nil {
+			t.Fatal(err)
+		}
+		requests = append(requests, pipelinedRequest{req, wire.Bytes(), index})
+	}
+	done := make(chan struct{})
+	go func() {
+		runPipeline(client, requests, candidates, rows, func(c *candidate, r result) bool { return c.Token == r.AttemptID }, 2, time.Now())
+		close(done)
+	}()
+	reader := bufio.NewReader(server)
+	read := func(token string) {
+		req, err := http.ReadRequest(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.Header.Get("Authorization") != "Bearer "+token {
+			t.Fatal("request order changed")
+		}
+		if _, err := io.Copy(io.Discard, req.Body); err != nil {
+			t.Fatal(err)
+		}
+		req.Body.Close()
+	}
+	reply := func(token string) {
+		body := fmt.Sprintf(`{"success":true,"data":{"attemptId":%q}}`, token)
+		if _, err := fmt.Fprintf(server, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(body), body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read("one")
+	read("two")
+	reply("one")
+	read("three")
+	reply("two")
+	reply("three")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pipeline did not finish")
+	}
+	for index, row := range rows {
+		if row.Status != 200 || row.Wire < 0 || candidates[index].Failed {
+			t.Fatalf("invalid response for request %d: %+v", index, row)
+		}
+	}
+}
 
 func TestOpenLoopOffersAllCandidatesBeforeAnyResponse(t *testing.T) {
 	const count = 20

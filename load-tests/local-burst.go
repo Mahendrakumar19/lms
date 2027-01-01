@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -95,6 +96,16 @@ func main() {
 	warmLead := 8 * time.Second
 	planFile := os.Getenv("EXAM_LOCAL_BARRIER_FILE")
 	openLoop := os.Getenv("EXAM_LOCAL_OPEN_LOOP") == "1"
+	depth := 1
+	if value := os.Getenv("EXAM_LOCAL_PIPELINE_DEPTH"); value != "" {
+		depth, err = strconv.Atoi(value)
+		if err != nil || depth < 1 || depth > 16 || (depth > 1 && (!openLoop || planFile == "")) {
+			log.Fatal("pipeline depth must be 1 to 16; pipelining requires isolated open-loop load")
+		}
+	}
+	if depth > 1 && connectionCap*depth > 8192 {
+		log.Fatal("pipeline exceeds the isolated in-flight request limit")
+	}
 	if openLoop && planFile == "" {
 		log.Fatal("open-loop load requires the isolated distributed stage and an absolute phase plan")
 	}
@@ -193,7 +204,11 @@ func main() {
 		if planFile != "" {
 			release = time.UnixMilli(barriers[index])
 		}
-		stats := measurePhase(client, base.Host, cfg.Base, candidates, phase.Name, phase.Build, phase.Check, connectionCap, release, warmLead, openLoop && phase.Name != "open")
+		phaseDepth := 1
+		if phase.Name != "open" {
+			phaseDepth = depth
+		}
+		stats := measurePhase(client, base.Host, cfg.Base, candidates, phase.Name, phase.Build, phase.Check, connectionCap, release, warmLead, openLoop && phase.Name != "open", phaseDepth)
 		summaries = append(summaries, stats)
 		line, _ := json.Marshal(stats)
 		fmt.Println(string(line))
@@ -230,7 +245,10 @@ func writeReport(path string, data map[string]any) {
 }
 
 func measurePhase(client *http.Client, host, base string, candidates []candidate, name string,
-	build operation, check validator, connectionCap int, release time.Time, warmLead time.Duration, openLoop bool) map[string]any {
+	build operation, check validator, connectionCap int, release time.Time, warmLead time.Duration, openLoop bool, depth int) map[string]any {
+	if depth > 1 {
+		return measurePipelinedPhase(host, base, candidates, name, build, check, connectionCap, depth, release, warmLead)
+	}
 	var warmCount int
 	var warmError string
 	if client == nil {
@@ -268,6 +286,121 @@ func measurePhase(client *http.Client, host, base string, candidates []candidate
 		stats["prewarmError"] = warmError
 	}
 	return stats
+}
+
+type pipelinedRequest struct {
+	request *http.Request
+	wire    []byte
+	index   int
+}
+
+// This synthetic transport can put more than one independent HTTP request on
+// the wire per connection. The API still authenticates and handles each request.
+func measurePipelinedPhase(host, base string, candidates []candidate, name string, build operation, check validator,
+	connectionCap, depth int, release time.Time, warmLead time.Duration) map[string]any {
+	rows := make([]sample, len(candidates))
+	requests := make([]pipelinedRequest, 0, len(candidates))
+	for index := range candidates {
+		req := prepareCandidate(base, &candidates[index], &rows[index], build)
+		if req == nil {
+			continue
+		}
+		var wire bytes.Buffer
+		if err := req.Write(&wire); err != nil {
+			log.Fatalf("could not serialize a synthetic request: %v", err)
+		}
+		requests = append(requests, pipelinedRequest{req, wire.Bytes(), index})
+	}
+	time.Sleep(time.Until(release.Add(-warmLead)))
+	warm, err := prewarm(host, min(connectionCap, len(requests)), &net.Dialer{Timeout: 5 * time.Second}, true)
+	count := len(warm)
+	close(warm)
+	if err != nil || count == 0 {
+		for conn := range warm {
+			conn.Close()
+		}
+		if len(requests) > 0 {
+			log.Fatalf("could not prewarm the pipeline: %v", err)
+		}
+		stats := summarize(name, rows, time.Since(release))
+		stats["pipelineDepth"] = depth
+		return stats
+	}
+	var workers sync.WaitGroup
+	gate := make(chan struct{})
+	shard := 0
+	for conn := range warm {
+		from := shard * len(requests) / count
+		shard++
+		to := shard * len(requests) / count
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			<-gate
+			runPipeline(conn, requests[from:to], candidates, rows, check, depth, release)
+		}()
+	}
+	time.Sleep(time.Until(release))
+	close(gate)
+	workers.Wait()
+	stats := summarize(name, rows, time.Since(release))
+	stats["pipelineDepth"] = depth
+	stats["prewarmedConnections"] = count
+	return stats
+}
+
+func runPipeline(conn net.Conn, requests []pipelinedRequest, candidates []candidate, rows []sample, check validator, depth int, release time.Time) {
+	const ioTimeout = 180 * time.Second
+	defer conn.Close()
+	credits := make(chan struct{}, depth)
+	stop := make(chan struct{})
+	writeDone := make(chan error, 1)
+	go func() {
+		for _, item := range requests {
+			row := &rows[item.index]
+			row.Offered = time.Since(release).Milliseconds()
+			select {
+			case credits <- struct{}{}:
+			case <-stop:
+				writeDone <- nil
+				return
+			}
+			conn.SetWriteDeadline(time.Now().Add(ioTimeout))
+			if _, err := conn.Write(item.wire); err != nil {
+				conn.Close()
+				writeDone <- err
+				return
+			}
+			row.Wire = time.Since(release).Milliseconds()
+		}
+		writeDone <- nil
+	}()
+	reader := bufio.NewReader(conn)
+	var readError error
+	completed := 0
+	for _, item := range requests {
+		conn.SetReadDeadline(time.Now().Add(ioTimeout))
+		response, err := http.ReadResponse(reader, item.request)
+		if err != nil {
+			readError = err
+			break
+		}
+		finishCandidate(response, &candidates[item.index], &rows[item.index], check, release)
+		<-credits
+		completed++
+	}
+	close(stop)
+	conn.Close()
+	if err := <-writeDone; err != nil {
+		readError = err
+	}
+	for _, item := range requests[completed:] {
+		row := &rows[item.index]
+		row.Status = -1
+		row.TransportError = transportError(readError)
+		row.FailedRequestWritten = row.Wire >= 0
+		candidates[item.index].Failed = true
+	}
 }
 
 func warmClient(host string, connectionCap, count int, paced bool) (*http.Client, func(), int, error) {
@@ -436,6 +569,10 @@ func sendCandidate(client *http.Client, req *http.Request, candidate *candidate,
 		candidate.Failed = true
 		return
 	}
+	finishCandidate(response, candidate, row, validate, released)
+}
+
+func finishCandidate(response *http.Response, candidate *candidate, row *sample, validate validator, released time.Time) {
 	defer response.Body.Close()
 	row.Status = response.StatusCode
 	if serverTime, err := strconv.ParseInt(response.Header.Get("X-Stage-Ingress-Ms"), 10, 64); err == nil {
@@ -447,7 +584,7 @@ func sendCandidate(client *http.Client, req *http.Request, candidate *candidate,
 		Error   string
 		Code    string
 	}
-	err = json.NewDecoder(response.Body).Decode(&payload)
+	err := json.NewDecoder(response.Body).Decode(&payload)
 	_, _ = io.Copy(io.Discard, response.Body)
 	row.Finish = time.Since(released).Milliseconds()
 	if response.StatusCode >= 400 {
@@ -486,6 +623,7 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 	offered := make([]int64, 0, len(samples))
 	wire := make([]int64, 0, len(samples))
 	ingress := make([]int64, 0, len(samples))
+	firstWaveIngress := make([]int64, 0)
 	finish := make([]int64, 0, len(samples))
 	response := make([]int64, 0, len(samples))
 	counts := map[int]int{}
@@ -496,6 +634,7 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 	startRetries := 0
 	inFirstSecond := 0
 	offeredFirstSecond, wroteFirstSecond := 0, 0
+	firstWaveLate := 0
 	for _, row := range samples {
 		counts[row.Status]++
 		if row.HTTPError != "" {
@@ -530,6 +669,12 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 			if row.Ingress < 1000 {
 				inFirstSecond++
 			}
+			if row.Wire >= 0 && row.Wire < 1000 {
+				firstWaveIngress = append(firstWaveIngress, row.Ingress)
+				if row.Ingress >= 1000 {
+					firstWaveLate++
+				}
+			}
 		}
 		if row.Status == 200 && row.Finish >= 0 {
 			finish = append(finish, row.Finish)
@@ -540,6 +685,7 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 	}
 	return map[string]any{"operation": name, "codes": counts, "arrivedWithin1s": inFirstSecond, "wallMs": duration.Milliseconds(),
 		"offeredWithin1s": offeredFirstSecond, "wroteWithin1s": wroteFirstSecond, "offeredMs": percentiles(offered),
+		"firstSecondWritesArrivedLate": firstWaveLate, "firstSecondWritesArrivalMs": percentiles(firstWaveIngress),
 		"httpErrors": httpErrors, "transportErrors": transportErrors, "reusedConnectionFailures": reusedFailures, "writtenRequestFailures": writtenFailures, "startRetries": startRetries,
 		"dispatchMs": percentiles(wire), "serverArrivalMs": percentiles(ingress), "completedSinceBarrierMs": percentiles(finish),
 		"responseAfterDispatchMs": percentiles(response)}

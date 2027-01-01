@@ -1,5 +1,5 @@
 .admin-typography {
-  --admin-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --admin-font: var(--font-sans), 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --admin-title-size: 1.5rem;
   --admin-section-size: 1.125rem;
   --admin-body-size: 0.875rem;

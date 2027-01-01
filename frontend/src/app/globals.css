@@ -42,14 +42,14 @@
   body {
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
-    font-family: 'Noto Sans', system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans), 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     line-height: 1.5;
     font-size: 16px;
     overflow-x: hidden;
   }
 
   h1, h2, h3, h4, h5, h6 {
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans), 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     color: hsl(var(--foreground));
     letter-spacing: -0.025em;
     font-weight: 700;
@@ -83,7 +83,7 @@
 
 @layer utilities {
   .font-heading {
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans), 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   }
 
   .text-primary {

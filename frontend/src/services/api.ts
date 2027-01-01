@@ -413,6 +413,10 @@ export const organizationsApi = {
       ctaText?: string;
       aboutTitle?: string;
       aboutText?: string;
+      headerLinks?: { label: string; href: string }[];
+      footerTagline?: string;
+      contactPhone?: string;
+      socialLinks?: { instagram?: string; youtube?: string; linkedin?: string; website?: string };
     };
   }) =>
     fetchWithAuth('/admin/organization', { method: 'PATCH', body: JSON.stringify(data) }),

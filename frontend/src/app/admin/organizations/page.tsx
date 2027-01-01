@@ -53,7 +53,18 @@ export default function AdminOrganizationsPage() {
     ctaText: 'Join now',
     aboutTitle: '',
     aboutText: '',
+    footerTagline: '',
+    contactPhone: '',
+    instagram: '',
+    youtube: '',
+    linkedin: '',
+    website: '',
   });
+  const [headerLinks, setHeaderLinks] = useState<{ label: string; href: string }[]>([
+    { label: 'Courses', href: '#courses' },
+    { label: 'Exams', href: '/exams' },
+    { label: 'About', href: '#about' },
+  ]);
   const [orgs, setOrgs] = useState<Org[]>([]);
   const [isSuperAdminView, setIsSuperAdminView] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -93,7 +104,16 @@ export default function AdminOrganizationsPage() {
           ctaText: pc.ctaText || 'Join now',
           aboutTitle: pc.aboutTitle || '',
           aboutText: pc.aboutText || '',
+          footerTagline: pc.footerTagline || '',
+          contactPhone: pc.contactPhone || '',
+          instagram: pc.socialLinks?.instagram || '',
+          youtube: pc.socialLinks?.youtube || '',
+          linkedin: pc.socialLinks?.linkedin || '',
+          website: pc.socialLinks?.website || '',
         });
+        if (Array.isArray(pc.headerLinks) && pc.headerLinks.length > 0) {
+          setHeaderLinks(pc.headerLinks);
+        }
       }
       try {
         const all = await organizationsApi.listAll();
@@ -135,6 +155,15 @@ export default function AdminOrganizationsPage() {
           ctaText: cms.ctaText.trim(),
           aboutTitle: cms.aboutTitle.trim(),
           aboutText: cms.aboutText.trim(),
+          headerLinks: headerLinks.filter(l => l.label.trim() && l.href.trim()).slice(0, 6),
+          footerTagline: cms.footerTagline.trim(),
+          contactPhone: cms.contactPhone.trim(),
+          socialLinks: {
+            instagram: cms.instagram.trim(),
+            youtube: cms.youtube.trim(),
+            linkedin: cms.linkedin.trim(),
+            website: cms.website.trim(),
+          },
         },
       });
       setMyOrg(res.data);
@@ -486,6 +515,62 @@ export default function AdminOrganizationsPage() {
               onChange={e => setCms({ ...cms, aboutText: e.target.value })}
             />
           </div>
+
+          <div className="sm:col-span-2 space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">Header Navigation Links (max 6)</p>
+              {headerLinks.length < 6 && (
+                <button
+                  type="button"
+                  onClick={() => setHeaderLinks([...headerLinks, { label: '', href: '' }])}
+                  className="text-xs font-semibold text-blue-700 hover:underline"
+                >
+                  + Add link
+                </button>
+              )}
+            </div>
+            {headerLinks.map((link, idx) => (
+              <div key={idx} className="grid grid-cols-[1fr_1.4fr_auto] gap-2">
+                <input
+                  placeholder="Label (e.g. Courses)"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  value={link.label}
+                  onChange={e => setHeaderLinks(headerLinks.map((l, i) => i === idx ? { ...l, label: e.target.value } : l))}
+                />
+                <input
+                  placeholder="URL or #courses"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                  value={link.href}
+                  onChange={e => setHeaderLinks(headerLinks.map((l, i) => i === idx ? { ...l, href: e.target.value } : l))}
+                />
+                <button
+                  type="button"
+                  onClick={() => setHeaderLinks(headerLinks.filter((_, i) => i !== idx))}
+                  className="rounded-lg border border-slate-200 bg-white px-2 text-xs text-red-600 hover:bg-red-50"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <Input
+            label="Footer tagline"
+            placeholder="Empowering learners every day."
+            value={cms.footerTagline}
+            onChange={e => setCms({ ...cms, footerTagline: e.target.value })}
+          />
+          <Input
+            label="Contact phone / WhatsApp"
+            placeholder="+91 98765 43210"
+            value={cms.contactPhone}
+            onChange={e => setCms({ ...cms, contactPhone: e.target.value })}
+          />
+          <Input label="Instagram URL" placeholder="https://instagram.com/..." value={cms.instagram} onChange={e => setCms({ ...cms, instagram: e.target.value })} />
+          <Input label="YouTube URL" placeholder="https://youtube.com/..." value={cms.youtube} onChange={e => setCms({ ...cms, youtube: e.target.value })} />
+          <Input label="LinkedIn URL" placeholder="https://linkedin.com/..." value={cms.linkedin} onChange={e => setCms({ ...cms, linkedin: e.target.value })} />
+          <Input label="Website URL" placeholder="https://yourorg.com" value={cms.website} onChange={e => setCms({ ...cms, website: e.target.value })} />
+
           <div className="sm:col-span-2">
             <button
               type="submit"

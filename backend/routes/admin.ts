@@ -239,6 +239,18 @@ const portalCmsSchema = z.object({
   ctaText: z.string().trim().max(60).optional(),
   aboutTitle: z.string().trim().max(120).optional(),
   aboutText: z.string().trim().max(1000).optional(),
+  headerLinks: z.array(z.object({
+    label: z.string().trim().min(1).max(32),
+    href: z.string().trim().min(1).max(300),
+  })).max(6).optional(),
+  footerTagline: z.string().trim().max(240).optional(),
+  contactPhone: z.string().trim().max(40).optional(),
+  socialLinks: z.object({
+    instagram: z.string().trim().max(300).optional(),
+    youtube: z.string().trim().max(300).optional(),
+    linkedin: z.string().trim().max(300).optional(),
+    website: z.string().trim().max(300).optional(),
+  }).optional(),
 });
 
 const organizationUpdate = z.object({

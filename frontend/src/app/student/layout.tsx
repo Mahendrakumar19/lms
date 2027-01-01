@@ -3,65 +3,83 @@
 import { useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
+import {
+  Award,
+  BarChart3,
+  BookOpen,
+  Compass,
+  FileText,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  User,
+  Video,
+  X,
+} from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
-import { lmsApi } from '@/services/api';
+import { fetchWithAuth, lmsApi } from '@/services/api';
 
-const studentNavItems = [
-  { key: 'dashboard', label: 'Dashboard', href: '/student/dashboard', icon: 'dashboard' },
-  { key: 'courses', label: 'My Courses', href: '/student/dashboard', icon: 'courses' },
-  { key: 'exams', label: 'My Exams', href: '/student/exams', icon: 'exams' },
-  { key: 'live', label: 'Live Classes', href: '/student/live-classes', icon: 'live' },
-  { key: 'profile', label: 'Profile', href: '/student/profile', icon: 'profile' },
-];
-
-// Inline SVG icons for student navigation
-const navIcons = {
-  dashboard: (
-    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2-2zm0 5h14M8 7h8M8 11h8M8 15h8" />
-    </svg>
-  ),
-  courses: (
-    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.283a2.25 2.25 0 012.25 2.25v10.217c0 .548-.358.974-.825 1.111-.403.125-.825.187-1.27.187-.403 0-.87-.062-1.27-.187-.467-.137-.825-.563-.825-1.111V8.535a2.25 2.25 0 012.25-2.25zM6 8.535V20.25a2 2 0 002 2h8a2 2 0 002-2V8.535M4 6.535V4a2 2 0 012-2h12a2 2 0 012 2v2.535" />
-    </svg>
-  ),
-  exams: (
-    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6M9 8h6M5 12h14a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2z" />
-    </svg>
-  ),
-  live: (
-    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
-    </svg>
-  ),
-  profile: (
-    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.128 17.804A10 10 0 1115.872 6.196M4.128 17.804A10 10 0 1015.872 6.196" />
-    </svg>
-  ),
+type OrgBrand = {
+  name: string;
+  slug: string;
+  logoUrl?: string | null;
+  primaryColor: string;
+  themePreset: 'midnight' | 'aurora' | 'sunset';
 };
+
+const THEME_STYLES: Record<'midnight' | 'aurora' | 'sunset', { sidebarBg: string; sidebarBorder: string; pageBg: string }> = {
+  midnight: { sidebarBg: '#131835', sidebarBorder: '#1e1b4b', pageBg: '#f8fafc' },
+  aurora:   { sidebarBg: '#062c28', sidebarBorder: '#0f4c45', pageBg: '#f0fdf9' },
+  sunset:   { sidebarBg: '#271713', sidebarBorder: '#432018', pageBg: '#fff7ed' },
+};
+
+const navGroups = [
+  {
+    label: 'Learning',
+    items: [
+      { key: 'dashboard', label: 'Dashboard', href: '/student/dashboard', icon: LayoutDashboard },
+      { key: 'courses', label: 'Browse Courses', href: '/courses', icon: Compass },
+      { key: 'live', label: 'Live Classes', href: '/student/live-classes', icon: Video },
+    ],
+  },
+  {
+    label: 'Examinations',
+    items: [
+      { key: 'exams', label: 'My Exams', href: '/student/exams', icon: BookOpen },
+      { key: 'results', label: 'Results & Scorecards', href: '/student/exam/results', icon: BarChart3 },
+      { key: 'admit', label: 'Admit Card', href: '/student/admit-card', icon: FileText },
+    ],
+  },
+  {
+    label: 'Account',
+    items: [
+      { key: 'certificates', label: 'Certificates', href: '/student/certificates', icon: Award },
+      { key: 'profile', label: 'Profile', href: '/student/profile', icon: User },
+    ],
+  },
+];
 
 export default function StudentLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, token, isLoading, isAuthenticated, initAuth, logout, clearAuth } = useAuthStore();
+  const { user, token, isLoading, isAuthenticated, initAuth, setUser, logout, clearAuth } = useAuthStore();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [mounted, setMounted] = useState(false);
+  const [orgBrand, setOrgBrand] = useState<OrgBrand>({
+    name: 'Twelve LMS',
+    slug: 'default-org',
+    primaryColor: '#2563EB',
+    themePreset: 'midnight',
+  });
 
-  // Initialize auth synchronously on first render
   useEffect(() => {
     initAuth();
     setMounted(true);
   }, [initAuth]);
 
   useEffect(() => {
-    // Wait for initAuth to complete (isLoading becomes false)
-    if (!mounted) return;
-    if (isLoading) return;
-
+    if (!mounted || isLoading) return;
     const checkAuth = async () => {
       if (!token || !isAuthenticated) {
         router.push('/auth/login');
@@ -72,6 +90,18 @@ export default function StudentLayout({ children }: { children: React.ReactNode 
         if (!res.success || res.data?.role !== 'student') {
           clearAuth();
           router.push('/auth/login');
+          return;
+        }
+        setUser(res.data);
+        const orgRes = await fetchWithAuth('/auth/my-organization').catch(() => null);
+        if (orgRes?.data) {
+          setOrgBrand({
+            name: orgRes.data.name || 'Twelve LMS',
+            slug: orgRes.data.slug || 'default-org',
+            logoUrl: orgRes.data.logoUrl || null,
+            primaryColor: orgRes.data.primaryColor || '#2563EB',
+            themePreset: orgRes.data.themePreset || 'midnight',
+          });
         }
       } catch {
         clearAuth();
@@ -80,168 +110,135 @@ export default function StudentLayout({ children }: { children: React.ReactNode 
         setAuthChecked(true);
       }
     };
-    checkAuth();
-  }, [mounted, token, isLoading, isAuthenticated, router, clearAuth]);
+    void checkAuth();
+  }, [mounted, token, isLoading, isAuthenticated, router, clearAuth, setUser]);
 
-  if (!mounted) {
-    // Render skeleton for SSR
+  const activeTheme = THEME_STYLES[orgBrand.themePreset] || THEME_STYLES.midnight;
+  const accent = orgBrand.primaryColor || '#2563EB';
+  const initials = orgBrand.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+
+  if (!mounted || isLoading || !authChecked) {
     return (
-      <div className="min-h-screen bg-white flex">
-        <aside className="fixed inset-y-0 left-0 z-50 w-56 bg-white border-r border-neutral-200 lg:translate-x-0" aria-label="Student navigation">
-          <div className="flex flex-col h-full">
-            <div className="p-4 border-b border-neutral-200">
-              <div className="flex items-center gap-2">
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.283a2.25 2.25 0 012.25 2.25v10.217c0 .548-.358.974-.825 1.111-.403.125-.825.187-1.27.187-.403 0-.87-.062-1.27-.187-.467-.137-.825-.563-.825-1.111V8.535a2.25 2.25 0 012.25-2.25zM4 8.535V20.25a2 2 0 002 2h12a2 2 0 002-2V8.535M4 6.535V4a2 2 0 012-2h12a2 2 0 012 2v2.535" />
-                </svg>
-                <span className="font-bold text-lg text-black">Twelve Edu</span>
-              </div>
-              <p className="text-xs text-black/50 mt-1">Student Portal</p>
-            </div>
-          </div>
-        </aside>
-        <main className="flex-1 lg:ml-56 min-h-screen">
-          <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-neutral-200 shadow-sm">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-              <div className="h-14 flex items-center justify-between">
-                <h1 className="text-lg font-bold text-black">Loading...</h1>
-              </div>
-            </div>
-          </header>
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
-            {children}
-          </div>
-        </main>
+      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-300 text-sm">
+        Loading your learning portal…
       </div>
     );
   }
-
-  if (isLoading || !authChecked) {
-    return (
-      <div className="min-h-screen bg-white flex items-center justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-blue-600"></div>
-      </div>
-    );
-  }
-
-  const handleLogout = () => {
-    logout();
-    router.push('/auth/login');
-  };
-
-  const currentNav = studentNavItems.find(item => pathname.startsWith(item.href)) || studentNavItems[0];
 
   return (
-    <div className="min-h-screen bg-white flex">
-      {/* Sidebar */}
-      <aside
-        className={`fixed inset-y-0 left-0 z-50 w-56 bg-white border-r border-neutral-200 transform transition-transform duration-300 lg:translate-x-0 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
-        aria-label="Student navigation">
-        <div className="flex flex-col h-full">
-          {/* Header */}
-          <div className="p-4 border-b border-neutral-200">
-            <Link href="/student/dashboard" className="flex items-center gap-2">
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.283a2.25 2.25 0 012.25 2.25v10.217c0 .548-.358.974-.825 1.111-.403.125-.825.187-1.27.187-.403 0-.87-.062-1.27-.187-.467-.137-.825-.563-.825-1.111V8.535a2.25 2.25 0 012.25-2.25zM4 8.535V20.25a2 2 0 002 2h12a2 2 0 002-2V8.535M4 6.535V4a2 2 0 012-2h12a2 2 0 012 2v2.535" />
-              </svg>
-              <span className="font-bold text-lg text-black">Twelve Edu</span>
-            </Link>
-            <p className="text-xs text-black/50 mt-1">Student Portal</p>
-          </div>
-
-          {/* Navigation */}
-          <nav className="flex-1 p-2 space-y-1 overflow-y-auto" role="navigation" aria-label="Student sidebar">
-            {studentNavItems.map((item) => {
-              const isActive = pathname.startsWith(item.href);
-              return (
-                <Link
-                  key={item.key}
-                  href={item.href}
-                  className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-all ${
-                    isActive
-                      ? 'bg-primary-50 text-primary-700 shadow-sm'
-                      : 'text-black/70 hover:bg-neutral-100 hover:text-black'
-                  }`}
-                  aria-current={isActive ? 'page' : undefined}
-                >
-                  {navIcons[item.key as keyof typeof navIcons]}
-                  <span>{item.label}</span>
-                  {isActive && <span className="ml-auto w-1 h-1 rounded-full bg-primary-500" />}
-                </Link>
-              );
-            })}
-          </nav>
-
-          {/* User Menu */}
-          <div className="p-3 border-t border-neutral-200">
-            <div className="flex items-center gap-2 p-2 rounded-lg hover:bg-neutral-100 cursor-pointer">
-              <div className="h-8 w-8 rounded-full bg-primary-100 flex items-center justify-center text-primary-600 font-bold text-sm">
-                {user?.fullName?.charAt(0).toUpperCase() || 'S'}
-              </div>
-              <div className="flex-1 min-w-0 text-left">
-                <p className="text-xs font-semibold text-black truncate">{user?.fullName || 'Student'}</p>
-                <p className="text-xs text-black/50 truncate">{user?.email}</p>
-              </div>
-              <button
-                onClick={handleLogout}
-                className="p-1.5 rounded-lg hover:bg-neutral-100 text-black/50 hover:text-rose-600 transition-colors"
-                title="Sign Out"
-              >
-                <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-                </svg>
-              </button>
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      {/* Mobile sidebar overlay */}
+    <div className="min-h-screen flex" style={{ backgroundColor: activeTheme.pageBg }}>
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/50 lg:hidden"
+          className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs lg:hidden"
           onClick={() => setSidebarOpen(false)}
           aria-hidden="true"
         />
       )}
 
-      {/* Main Content */}
-      <main className="flex-1 lg:ml-56 min-h-screen">
-        {/* Top Bar */}
-        <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-neutral-200 shadow-sm">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="h-14 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => setSidebarOpen(true)}
-                  className="lg:hidden p-2 rounded-lg hover:bg-neutral-100"
-                  aria-label="Open menu"
-                >
-                  <svg className="h-5 w-5 text-black" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
-                  </svg>
-                </button>
-                <h1 className="text-lg font-bold text-black hidden sm:block">
-                  {currentNav.label}
-                </h1>
+      {/* Branded Tenant Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 w-64 text-white border-r transform transition-transform duration-200 flex flex-col ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        } lg:translate-x-0`}
+        style={{ backgroundColor: activeTheme.sidebarBg, borderColor: activeTheme.sidebarBorder }}
+        aria-label="Student navigation"
+      >
+        <div className="h-16 px-4 border-b border-white/10 flex items-center justify-between flex-shrink-0">
+          <Link href="/student/dashboard" className="flex items-center gap-2.5 min-w-0">
+            {orgBrand.logoUrl ? (
+              <img src={orgBrand.logoUrl} alt={orgBrand.name} className="size-9 rounded-xl object-cover bg-white/10 flex-shrink-0" />
+            ) : (
+              <div className="size-9 rounded-xl flex items-center justify-center text-white font-black text-sm flex-shrink-0" style={{ backgroundColor: accent }}>
+                {initials}
               </div>
-              <div className="flex items-center gap-2">
-                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                  Online
-                </span>
+            )}
+            <div className="min-w-0">
+              <span className="font-bold text-sm text-white block leading-tight truncate">{orgBrand.name}</span>
+              <span className="text-[10px] uppercase tracking-wider font-semibold block truncate" style={{ color: accent }}>
+                {orgBrand.slug === 'default-org' ? 'Student Portal' : `/${orgBrand.slug}`}
+              </span>
+            </div>
+          </Link>
+          <button
+            onClick={() => setSidebarOpen(false)}
+            className="lg:hidden p-1.5 rounded-lg text-slate-300 hover:bg-white/10"
+            aria-label="Close sidebar"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto">
+          {navGroups.map((group) => (
+            <div key={group.label}>
+              <p className="px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                {group.label}
+              </p>
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = pathname === item.href || (item.href !== '/student/dashboard' && pathname.startsWith(`${item.href}/`));
+                  return (
+                    <Link
+                      key={item.key}
+                      href={item.href}
+                      onClick={() => setSidebarOpen(false)}
+                      className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+                        isActive ? 'text-white border' : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                      }`}
+                      style={isActive ? { backgroundColor: `${accent}33`, borderColor: `${accent}88` } : undefined}
+                    >
+                      <Icon className="w-4 h-4 flex-shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </Link>
+                  );
+                })}
               </div>
             </div>
+          ))}
+        </nav>
+
+        <div className="p-3 border-t border-white/10">
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-white/5 p-2.5">
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold text-white">{user?.fullName || 'Student'}</p>
+              <p className="truncate text-[11px] text-slate-400">{user?.email || ''}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => { logout(); router.push('/auth/login'); }}
+              className="p-1.5 rounded-lg text-slate-300 hover:bg-white/10 hover:text-white"
+              title="Sign out"
+              aria-label="Sign out"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 lg:ml-64 min-h-screen flex flex-col">
+        <header className="sticky top-0 z-30 h-14 bg-white/90 backdrop-blur border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setSidebarOpen(true)}
+              className="lg:hidden p-1.5 rounded-lg text-slate-600 hover:bg-slate-100"
+              aria-label="Open menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <span className="text-sm font-semibold text-slate-700">{orgBrand.name} · Student Portal</span>
+          </div>
+          {orgBrand.slug !== 'default-org' && (
+            <Link href={`/org/${encodeURIComponent(orgBrand.slug)}`} className="text-xs font-semibold hover:underline" style={{ color: accent }}>
+              View Portal →
+            </Link>
+          )}
         </header>
 
-        {/* Page Content */}
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
-          {children}
-        </div>
-      </main>
+        <main className="flex-1">{children}</main>
+      </div>
     </div>
   );
 }

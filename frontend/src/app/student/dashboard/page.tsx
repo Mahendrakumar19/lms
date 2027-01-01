@@ -1,241 +1,308 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { BadgeCheck, Calendar, ChevronDown, Clock, ExternalLink, Gauge, GraduationCap, LayoutDashboard, Zap, BarChart3, CheckCircle, FileText, Trophy, Users, Video, Award, BookOpen, Shield } from 'lucide-react';
+import {
+  ArrowRight,
+  Award,
+  BarChart3,
+  BookOpen,
+  FileText,
+  GraduationCap,
+  KeyRound,
+  Trophy,
+  Video,
+  Zap,
+} from 'lucide-react';
+import { useAuthStore } from '@/stores/authStore';
+import { fetchWithAuth, lmsApi } from '@/services/api';
+
+type CourseCard = {
+  id: string;
+  title: string;
+  type?: string;
+  duration?: string;
+  thumbnailUrl?: string | null;
+};
+
+type ExamModule = {
+  course_id?: string;
+  courseId?: string;
+  title?: string;
+  course_title?: string;
+  quizCount?: number;
+  attemptsCount?: number;
+  bestScore?: number;
+};
 
 export default function StudentDashboard() {
-  const [activeTab, setActiveTab] = useState<'overview' | 'courses' | 'progress' | 'upcoming'>('overview');
+  const user = useAuthStore((s) => s.user);
+  const [courses, setCourses] = useState<CourseCard[]>([]);
+  const [examModules, setExamModules] = useState<ExamModule[]>([]);
+  const [certCount, setCertCount] = useState(0);
+  const [orgBrand, setOrgBrand] = useState<{ name: string; primaryColor: string }>({
+    name: 'Twelve LMS',
+    primaryColor: '#2563EB',
+  });
+  const [loading, setLoading] = useState(true);
 
-  // Sample data for pan-India platform
-  const userData = {
-    name: 'Rahul Sharma',
-    enrollments: 12,
-    completedCourses: 7,
-    avgScore: 87,
-    nextExam: 'JEE Main 2025',
-    examDate: '2025-01-20'
-  };
+  // Enroll with Access Code
+  const [courseIdInput, setCourseIdInput] = useState('');
+  const [accessCodeInput, setAccessCodeInput] = useState('');
+  const [enrollBusy, setEnrollBusy] = useState(false);
+  const [enrollMsg, setEnrollMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      setLoading(true);
+      try {
+        const [coursesRes, examsRes, certsRes, orgRes] = await Promise.all([
+          lmsApi.getCourses(false).catch(() => null),
+          lmsApi.getStudentExamModules().catch(() => null),
+          fetchWithAuth('/lms/certificates/me').catch(() => null),
+          fetchWithAuth('/auth/my-organization').catch(() => null),
+        ]);
+        if (!active) return;
+        setCourses(Array.isArray(coursesRes?.data) ? coursesRes.data : []);
+        setExamModules(Array.isArray(examsRes?.data) ? examsRes.data : []);
+        setCertCount(Array.isArray(certsRes?.data) ? certsRes.data.length : 0);
+        if (orgRes?.data) {
+          setOrgBrand({
+            name: orgRes.data.name || 'Twelve LMS',
+            primaryColor: orgRes.data.primaryColor || '#2563EB',
+          });
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void load();
+    return () => { active = false; };
+  }, []);
+
+  async function handleJoinByCode(e: FormEvent) {
+    e.preventDefault();
+    if (!courseIdInput.trim() || !accessCodeInput.trim()) return;
+    setEnrollBusy(true);
+    setEnrollMsg(null);
+    try {
+      await lmsApi.enrollWithCode(courseIdInput.trim(), accessCodeInput.trim());
+      setEnrollMsg({ type: 'ok', text: 'Successfully enrolled! Refreshing your modules…' });
+      setCourseIdInput('');
+      setAccessCodeInput('');
+      const examsRes = await lmsApi.getStudentExamModules().catch(() => null);
+      if (Array.isArray(examsRes?.data)) setExamModules(examsRes.data);
+    } catch (err: any) {
+      setEnrollMsg({ type: 'err', text: err?.message || 'Invalid course ID or access code.' });
+    } finally {
+      setEnrollBusy(false);
+    }
+  }
+
+  const accent = orgBrand.primaryColor || '#2563EB';
+  const scoredModules = examModules.filter((m) => (m.bestScore || 0) > 0);
+  const avgScore = scoredModules.length
+    ? Math.round(scoredModules.reduce((acc, m) => acc + Number(m.bestScore || 0), 0) / scoredModules.length)
+    : 0;
 
   const quickActions = [
-    { href: "/student/admit-card", icon: FileText, title: "Admit Card", desc: "Download hall ticket & center details", color: "amber", badge: null },
-    { href: "/student/exams", icon: Award, title: "Live / Mock Exams", desc: "Attempt proctored assessments", color: "blue", badge: "New" },
-    { href: "/student/exam/results", icon: BarChart3, title: "Exam Scorecards", desc: "View rank, percentiles & analytics", color: "emerald", badge: null },
-    { href: "/student/live-classes", icon: Video, title: "Live Classes", desc: "Join scheduled classes", color: "indigo", badge: null },
-    { href: "/student/resources", icon: BookOpen, title: "Study Resources", desc: "Notes, videos & practice tests", color: "purple", badge: null },
-    { href: "/student/certificates", icon: BadgeCheck, title: "Certificates", desc: "Verified completion certificates", color: "rose", badge: null }
-  ];
-
-  const statCards = [
-    { label: "Enrolled Courses", value: userData.enrollments, icon: GraduationCap, color: "blue" },
-    { label: "Completed Assessments", value: userData.completedCourses, icon: CheckCircle, color: "emerald" },
-    { label: "Average Score", value: `${userData.avgScore}%`, icon: Trophy, color: "amber" }
-  ];
-
-  const colorMap = {
-    blue: "text-blue-600 bg-blue-50 border-blue-100",
-    emerald: "text-emerald-600 bg-emerald-50 border-emerald-100",
-    amber: "text-amber-600 bg-amber-50 border-amber-100",
-    indigo: "text-indigo-600 bg-indigo-50 border-indigo-100",
-    purple: "text-purple-600 bg-purple-50 border-purple-100",
-    rose: "text-rose-600 bg-rose-50 border-rose-100"
-  };
-
-  const recentCourses = [
-    { id: 'phy-101', title: 'Physics - Mechanics', progress: 85, instructor: 'Dr. A.K. Singh', icon: BookOpen },
-    { id: 'chem-202', title: 'Chemistry - Organic', progress: 60, instructor: 'Prof. S. Mehta', icon: BookOpen },
-    { id: 'math-303', title: 'Mathematics - Calculus', progress: 92, instructor: 'Dr. R. Kumar', icon: BookOpen },
-  ];
-
-  const upcomingExams = [
-    { id: 'jee-main-mock-1', title: 'JEE Main Mock 1', date: '2024-12-15', time: '9:00 AM', duration: '3 hours' },
-    { id: 'neet-section-test', title: 'NEET Section Test', date: '2024-12-20', time: '2:00 PM', duration: '2 hours' },
+    { href: '/student/exams', icon: BookOpen, title: 'My Exams', desc: 'Attempt scheduled & mock tests' },
+    { href: '/student/exam/results', icon: BarChart3, title: 'Exam Scorecards', desc: 'View scores, attempts & analytics' },
+    { href: '/student/live-classes', icon: Video, title: 'Live Classes', desc: 'Join interactive live sessions' },
+    { href: '/student/admit-card', icon: FileText, title: 'Admit Card', desc: 'Download hall ticket & center info' },
+    { href: '/student/certificates', icon: Award, title: 'Certificates', desc: 'View & share verified certificates' },
+    { href: '/courses', icon: GraduationCap, title: 'Browse Courses', desc: 'Explore courses in your organization' },
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 pb-16">
-      <div className="max-w-7xl mx-auto px-6 py-8">
-        {/* Welcome Banner */}
-        <div className="rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 p-8 shadow-lg border border-slate-200 text-white relative overflow-hidden mb-8">
-          <div className="absolute inset-0 opacity-10">
-            <svg className="w-full h-full" viewBox="0 0 400 400" fill="none">
-              <defs>
-                <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
-                  <path d="M40 0H0v40" stroke="white" strokeWidth="1" opacity="0.1"/>
-                </pattern>
-              </defs>
-              <rect width="100%" height="100%" fill="url(#grid)" />
-            </svg>
-          </div>
-          <div className="relative z-10 max-w-2xl">
-            <span className="text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-white/20 text-white border border-white/30 inline-block mb-3">
-              Student Portal
+    <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+      {/* Welcome Banner */}
+      <section
+        className="rounded-2xl p-6 sm:p-8 text-white shadow-lg"
+        style={{ background: `linear-gradient(135deg, #0F172A 0%, ${accent} 100%)` }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="max-w-2xl space-y-2">
+            <span className="inline-block rounded-full bg-white/15 border border-white/25 px-3 py-0.5 text-[11px] font-semibold uppercase tracking-wider">
+              {orgBrand.name}
             </span>
-            <h1 className="text-3xl font-bold tracking-tight mb-2">
-              Welcome back, {userData.name}!
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight" style={{ color: '#FFFFFF' }}>
+              Welcome back, {user?.fullName || 'Student'}!
             </h1>
-            <p className="text-sm text-blue-100 leading-relaxed">
-              Access your upcoming proctored entrance assessments, download official hall tickets, and track your progress.
+            <p className="text-sm" style={{ color: 'rgba(255,255,255,0.86)' }}>
+              Track your enrolled courses, attempt live proctored exams, and download verified certificates from one place.
             </p>
           </div>
+          <Link
+            href="/student/exams"
+            className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-sm font-bold text-slate-900 shadow-sm hover:bg-slate-100"
+          >
+            Go to Exams <ArrowRight className="size-4" />
+          </Link>
         </div>
+      </section>
 
-        {/* Stats Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 mb-8">
-          {statCards.map((stat, idx) => {
-            const Icon = stat.icon;
-            const colorClass = colorMap[stat.color as keyof typeof colorMap] as string;
-            return (
-              <div key={idx} className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm hover:shadow-md transition-all">
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-500">{stat.label}</span>
-                  <div className={`w-10 h-10 rounded-xl ${colorClass.split(' ')[1]} flex items-center justify-center`}>
-                    <Icon className="w-5 h-5" />
-                  </div>
-                </div>
-                <div className="text-2xl font-black text-slate-900">
-                  {stat.value}
-                </div>
+      {/* Real KPI Cards */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        {[
+          { label: 'Available Courses', value: loading ? '…' : courses.length, icon: GraduationCap },
+          { label: 'Exam Modules', value: loading ? '…' : examModules.length, icon: BookOpen },
+          { label: 'Avg Best Score', value: loading ? '…' : `${avgScore}%`, icon: Trophy },
+          { label: 'Certificates', value: loading ? '…' : certCount, icon: Award },
+        ].map((stat) => {
+          const Icon = stat.icon;
+          return (
+            <div key={stat.label} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{stat.label}</span>
+                <Icon className="size-4" style={{ color: accent }} />
               </div>
-            );
-          })}
-        </div>
+              <p className="mt-2 text-2xl font-black tabular-nums text-slate-900">{stat.value}</p>
+            </div>
+          );
+        })}
+      </section>
 
-        {/* Exam Quick Actions */}
-        <div className="mb-10">
-          <h2 className="text-lg font-bold text-slate-900 mb-4 flex items-center gap-2">
-            <Zap className="w-4 h-4 text-blue-500" />
-            Quick Actions
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {quickActions.map((action, idx) => {
-              const Icon = action.icon;
-              const colorClass = colorMap[action.color as keyof typeof colorMap];
-              return (
-                <Link
-                  key={idx}
-                  href={action.href}
-                  className="group p-5 rounded-xl bg-white border border-slate-200 shadow-sm hover:border-slate-300 hover:shadow-md transition-all flex items-center gap-4"
-                >
-                  <div className={`w-12 h-12 rounded-xl ${colorClass.split(' ')[1]} flex items-center justify-center`}>
-                    <Icon className="w-6 h-6" />
-                  </div>
-                  <div className="flex-1">
-                    <div className="flex items-center gap-2 mb-1">
-                      <h3 className="font-bold text-slate-900 text-sm group-hover:text-blue-600 transition-colors">
-                        {action.title}
-                      </h3>
-                      {action.badge && (
-                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">
-                          {action.badge}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-500 mt-0.5">{action.desc}</p>
-                  </div>
-                  <ExternalLink className="w-4 h-4 text-slate-400 group-hover:text-blue-600 transition-colors" />
-                </Link>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* My Courses Section */}
-        <div>
-          <div className="flex justify-between items-center mb-6">
-            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-              <BookOpen className="w-5 h-5 text-blue-500" />
-              Your Enrolled Programs
-            </h2>
-            <Link href="/courses" className="text-xs font-bold text-blue-600 hover:text-blue-700 transition-colors">
-              Browse All Programs &rarr;
-            </Link>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {recentCourses.map((course, idx) => (
-              <div key={idx} className="group">
-                <div className="rounded-xl bg-white border border-slate-200 shadow-sm hover:shadow-md transition-all overflow-hidden">
-                  <div className="p-6">
-                    <div className="flex justify-between items-start mb-3">
-                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
-                        Course
-                      </span>
-                      <span className="text-xs text-emerald-600 font-bold">Active</span>
-                    </div>
-                    <h3 className="text-base font-bold text-slate-900 mb-2 line-clamp-1">{course.title}</h3>
-                    <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed mb-4">
-                      {course.instructor}
-                    </p>
-                    <div className="flex items-center gap-3 text-xs text-slate-500">
-                      <div className="flex items-center gap-1">
-                        <Clock className="w-3 h-3" />
-                        <span>4h 32m remaining</span>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <Users className="w-3 h-3" />
-                        <span>25 students</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex justify-between items-center">
-                    <Link
-                      href={`/student/course/${course.id}`}
-                      className="text-xs text-slate-600 hover:text-blue-600 transition-colors"
-                    >
-                      View Details &rarr;
-                    </Link>
-                    <Link
-                      href={`/student/course/${course.id}/modules`}
-                      className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors shadow-sm"
-                    >
-                      Continue
-                    </Link>
-                  </div>
-                </div>
+      <div className="grid gap-6 lg:grid-cols-3">
+        {/* Left 2 cols: Courses + Exams */}
+        <div className="space-y-6 lg:col-span-2">
+          {/* Courses */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">Published Courses in {orgBrand.name}</h2>
+              <Link href="/courses" className="text-xs font-semibold hover:underline" style={{ color: accent }}>View all →</Link>
+            </div>
+            {loading ? (
+              <p className="text-sm text-slate-500">Loading courses…</p>
+            ) : courses.length === 0 ? (
+              <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">
+                No courses published in your organization yet.
+              </p>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {courses.slice(0, 4).map((c) => (
+                  <Link
+                    key={c.id}
+                    href={`/courses/${encodeURIComponent(c.id)}`}
+                    className="group rounded-xl border border-slate-200 p-4 transition hover:border-slate-300 hover:shadow-sm"
+                  >
+                    <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: accent }}>
+                      {c.type || 'course'} {c.duration ? `· ${c.duration}` : ''}
+                    </span>
+                    <h3 className="mt-1 font-semibold text-sm text-slate-900 line-clamp-2">{c.title}</h3>
+                    <span className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-slate-600 group-hover:text-slate-900">
+                      Open course <ArrowRight className="size-3" />
+                    </span>
+                  </Link>
+                ))}
               </div>
-            ))}
-          </div>
+            )}
+          </section>
+
+          {/* Exam Modules */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">Your Exam Modules</h2>
+              <Link href="/student/exams" className="text-xs font-semibold hover:underline" style={{ color: accent }}>Open Exams →</Link>
+            </div>
+            {loading ? (
+              <p className="text-sm text-slate-500">Loading exams…</p>
+            ) : examModules.length === 0 ? (
+              <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">
+                You are not enrolled in any exam modules yet. Use a Course Access Code on the right to join a batch.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100">
+                {examModules.map((m, idx) => {
+                  const id = m.course_id || m.courseId || String(idx);
+                  return (
+                    <li key={id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900">{m.title || m.course_title || 'Exam Module'}</p>
+                        <p className="text-xs text-slate-500">
+                          {m.quizCount || 0} quiz(zes) · {m.attemptsCount || 0} attempt(s) · Best: {m.bestScore || 0}%
+                        </p>
+                      </div>
+                      <Link
+                        href={`/student/exams/${encodeURIComponent(id)}`}
+                        className="rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
+                        style={{ backgroundColor: accent }}
+                      >
+                        Start / View
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
         </div>
 
-        {/* Upcoming Exams */}
-        <div className="mt-12">
-          <div className="flex justify-between items-center mb-6">
-            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-              <Award className="w-5 h-5 text-amber-500" />
-              Scheduled Exams
+        {/* Right col: Join with Access Code + Quick Actions */}
+        <div className="space-y-6">
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+            <div className="flex items-center gap-2">
+              <KeyRound className="size-4" style={{ color: accent }} />
+              <h2 className="text-sm font-bold text-slate-900">Join Course with Access Code</h2>
+            </div>
+            <p className="text-xs text-slate-500">Enter the Course ID and batch access code provided by your institute.</p>
+            {enrollMsg && (
+              <p className={`rounded-lg px-3 py-2 text-xs font-medium ${enrollMsg.type === 'ok' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+                {enrollMsg.text}
+              </p>
+            )}
+            <form onSubmit={handleJoinByCode} className="space-y-2.5">
+              <input
+                type="text"
+                required
+                placeholder="Course / Batch ID"
+                value={courseIdInput}
+                onChange={(e) => setCourseIdInput(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-mono"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Access Code (e.g. BATCH2027)"
+                value={accessCodeInput}
+                onChange={(e) => setAccessCodeInput(e.target.value.toUpperCase())}
+                className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-mono uppercase"
+              />
+              <button
+                type="submit"
+                disabled={enrollBusy}
+                className="w-full rounded-xl py-2.5 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-50"
+                style={{ backgroundColor: accent }}
+              >
+                {enrollBusy ? 'Enrolling…' : 'Enroll Now'}
+              </button>
+            </form>
+          </section>
+
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+            <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+              <Zap className="size-4" style={{ color: accent }} /> Quick Actions
             </h2>
-            <Link href="/student/exams" className="text-xs font-bold text-amber-600 hover:text-amber-700 transition-colors">
-              View All &rarr;
-            </Link>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {upcomingExams.map(exam => (
-              <Link key={exam.id} href={`/exams/${exam.id}/sessions`} className="group">
-                <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 hover:shadow-md transition">
-                  <div className="flex items-start gap-3 mb-3">
-                    <div className="w-10 h-10 rounded-lg bg-amber-100 flex items-center justify-center">
-                      <Shield className="w-5 h-5 text-amber-600" />
+            <div className="space-y-2">
+              {quickActions.map((a) => {
+                const Icon = a.icon;
+                return (
+                  <Link
+                    key={a.href}
+                    href={a.href}
+                    className="flex items-center gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3 transition hover:border-slate-200 hover:bg-slate-100"
+                  >
+                    <Icon className="size-4 flex-shrink-0" style={{ color: accent }} />
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900">{a.title}</p>
+                      <p className="truncate text-[11px] text-slate-500">{a.desc}</p>
                     </div>
-                    <div className="flex-1">
-                      <h3 className="font-bold text-slate-900 text-sm mb-1 line-clamp-1">{exam.title}</h3>
-                      <p className="text-xs text-slate-500">Proctored Exam</p>
-                    </div>
-                  </div>
-                  <div className="text-xs text-slate-600 mb-3">
-                    {new Date(exam.date).toLocaleDateString('en-US', {
-                      weekday: 'short',
-                      month: 'short',
-                      day: 'numeric'
-                    })} &bull; {exam.time} ({exam.duration})
-                  </div>
-                  <button className="w-full text-center py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors">
-                    Schedule Exam
-                  </button>
-                </div>
-              </Link>
-            ))}
-          </div>
+                  </Link>
+                );
+              })}
+            </div>
+          </section>
         </div>
       </div>
     </div>

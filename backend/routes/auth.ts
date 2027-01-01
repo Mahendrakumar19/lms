@@ -688,4 +688,28 @@ router.delete('/users/:id', authenticate, requireAdmin, async (req: AuthRequest,
   }
 });
 
+// GET /api/auth/my-organization - Returns current authenticated user's organization branding (for student/faculty/admin UIs)
+router.get('/my-organization', authenticate, async (req: AuthRequest, res: Response) => {
+  try {
+    const orgId = req.user?.organizationId || 'default-org';
+    const result = await pool.query(
+      `SELECT id, name, slug, logo_url AS "logoUrl",
+              COALESCE(primary_color, '#2563EB') AS "primaryColor",
+              COALESCE(theme_preset, 'midnight') AS "themePreset",
+              support_email AS "supportEmail"
+       FROM organizations
+       WHERE id = $1 AND is_active = true
+       LIMIT 1`,
+      [orgId]
+    );
+    if (!result.rows[0]) {
+      res.status(404).json({ success: false, error: 'Organization not found.' });
+      return;
+    }
+    res.json({ success: true, data: result.rows[0] });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 export default router;

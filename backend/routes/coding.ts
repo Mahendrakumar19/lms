@@ -33,6 +33,11 @@ async function ensureCodingSchema(): Promise<void> {
     )
   `);
 
+  await execute(`ALTER TABLE coding_problems ADD COLUMN IF NOT EXISTS approach_notes TEXT DEFAULT ''`);
+  await execute(`ALTER TABLE coding_problems ADD COLUMN IF NOT EXISTS time_complexity VARCHAR(60) DEFAULT 'O(n)'`);
+  await execute(`ALTER TABLE coding_problems ADD COLUMN IF NOT EXISTS space_complexity VARCHAR(60) DEFAULT 'O(1)'`);
+  await execute(`ALTER TABLE coding_problems ADD COLUMN IF NOT EXISTS video_url TEXT`);
+
   await execute(`
     CREATE TABLE IF NOT EXISTS coding_submissions (
       id VARCHAR(64) PRIMARY KEY,
@@ -177,6 +182,81 @@ async function ensureCodingSchema(): Promise<void> {
     }
   }
 
+  // Ensure 3 more classic problems exist (idempotent via ON CONFLICT (slug) DO NOTHING)
+  const extraSeeds = [
+    {
+      slug: 'binary-search',
+      title: 'Binary Search',
+      difficulty: 'easy',
+      category: 'Binary Search',
+      statement: 'Given a sorted array of integers `nums` and an integer `target`, return the index of `target` if found, otherwise `-1`.\n\nImplement `solve({ nums, target })` returning the index.',
+      constraints: '1 <= nums.length <= 10^4\nAll integers in nums are unique and sorted in ascending order.',
+      starterCode: {
+        javascript: `function solve({ nums, target }) {\n  let lo = 0, hi = nums.length - 1;\n  while (lo <= hi) {\n    const mid = (lo + hi) >> 1;\n    if (nums[mid] === target) return mid;\n    if (nums[mid] < target) lo = mid + 1;\n    else hi = mid - 1;\n  }\n  return -1;\n}`,
+        python: `def solve(data):\n    nums, target = data["nums"], data["target"]\n    lo, hi = 0, len(nums) - 1\n    while lo <= hi:\n        mid = (lo + hi) // 2\n        if nums[mid] == target:\n            return mid\n        if nums[mid] < target:\n            lo = mid + 1\n        else:\n            hi = mid - 1\n    return -1`,
+      },
+      examples: [{ input: '{"nums":[-1,0,3,5,9,12],"target":9}', output: '4', explanation: '9 exists at index 4.' }],
+      testCases: [
+        { input: { nums: [-1, 0, 3, 5, 9, 12], target: 9 }, expected: 4, hidden: false },
+        { input: { nums: [-1, 0, 3, 5, 9, 12], target: 2 }, expected: -1, hidden: false },
+        { input: { nums: [5], target: 5 }, expected: 0, hidden: true },
+      ],
+      approach: 'Maintain two pointers `lo` and `hi`. Compute `mid`, compare `nums[mid]` with `target`, and discard half of the remaining search space each iteration.',
+      tc: 'O(log n)',
+      sc: 'O(1)',
+    },
+    {
+      slug: 'best-time-to-buy-and-sell-stock',
+      title: 'Best Time to Buy & Sell Stock',
+      difficulty: 'easy',
+      category: 'Arrays',
+      statement: 'You are given an array `prices` where `prices[i]` is the price of a stock on day `i`. Maximize your profit by choosing a single day to buy and a future day to sell.\n\nImplement `solve(prices)` returning the maximum profit (0 if no profit possible).',
+      constraints: '1 <= prices.length <= 10^5\n0 <= prices[i] <= 10^4',
+      starterCode: {
+        javascript: `function solve(prices) {\n  let minPrice = Infinity, maxProfit = 0;\n  for (const p of prices) {\n    if (p < minPrice) minPrice = p;\n    else if (p - minPrice > maxProfit) maxProfit = p - minPrice;\n  }\n  return maxProfit;\n}`,
+        python: `def solve(prices):\n    min_p, best = float('inf'), 0\n    for p in prices:\n        min_p = min(min_p, p)\n        best = max(best, p - min_p)\n    return best`,
+      },
+      examples: [{ input: '[7,1,5,3,6,4]', output: '5', explanation: 'Buy on day 2 (price=1), sell on day 5 (price=6), profit=5.' }],
+      testCases: [
+        { input: [7, 1, 5, 3, 6, 4], expected: 5, hidden: false },
+        { input: [7, 6, 4, 3, 1], expected: 0, hidden: false },
+        { input: [2, 4, 1], expected: 2, hidden: true },
+      ],
+      approach: 'Track the minimum price seen so far in one pass. At each day, compute `price - minPrice` and update the best profit.',
+      tc: 'O(n)',
+      sc: 'O(1)',
+    },
+    {
+      slug: 'merge-intervals',
+      title: 'Merge Intervals',
+      difficulty: 'medium',
+      category: 'Intervals',
+      statement: 'Given an array of `intervals` where `intervals[i] = [start, end]`, merge all overlapping intervals and return the resulting array.\n\nImplement `solve(intervals)`.',
+      constraints: '1 <= intervals.length <= 10^4\nintervals[i].length == 2',
+      starterCode: {
+        javascript: `function solve(intervals) {\n  if (!intervals.length) return [];\n  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);\n  const res = [sorted[0].slice()];\n  for (let i = 1; i < sorted.length; i++) {\n    const last = res[res.length - 1];\n    if (sorted[i][0] <= last[1]) last[1] = Math.max(last[1], sorted[i][1]);\n    else res.push(sorted[i].slice());\n  }\n  return res;\n}`,
+        python: `def solve(intervals):\n    intervals.sort(key=lambda x: x[0])\n    res = []\n    for s, e in intervals:\n        if not res or s > res[-1][1]:\n            res.append([s, e])\n        else:\n            res[-1][1] = max(res[-1][1], e)\n    return res`,
+      },
+      examples: [{ input: '[[1,3],[2,6],[8,10],[15,18]]', output: '[[1,6],[8,10],[15,18]]', explanation: '[1,3] and [2,6] overlap into [1,6].' }],
+      testCases: [
+        { input: [[1, 3], [2, 6], [8, 10], [15, 18]], expected: [[1, 6], [8, 10], [15, 18]], hidden: false },
+        { input: [[1, 4], [4, 5]], expected: [[1, 5]], hidden: false },
+        { input: [[1, 4], [0, 4]], expected: [[0, 4]], hidden: true },
+      ],
+      approach: 'Sort intervals by start time. Iterate and merge into the previous interval whenever `current.start <= prev.end`, updating `prev.end = max(prev.end, current.end)`.',
+      tc: 'O(n log n)',
+      sc: 'O(n)',
+    },
+  ];
+  for (const p of extraSeeds) {
+    await execute(
+      `INSERT INTO coding_problems (id, organization_id, slug, title, difficulty, category, statement, constraints, starter_code, examples, test_cases, approach_notes, time_complexity, space_complexity)
+       VALUES ($1, 'default-org', $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12, $13)
+       ON CONFLICT (slug) DO NOTHING`,
+      [uuidv4(), p.slug, p.title, p.difficulty, p.category, p.statement, p.constraints, JSON.stringify(p.starterCode), JSON.stringify(p.examples), JSON.stringify(p.testCases), p.approach, p.tc, p.sc]
+    );
+  }
+
   codingSchemaReady = true;
 }
 
@@ -255,13 +335,29 @@ router.get('/problems', optionalAuth, async (req: AuthRequest, res: Response) =>
     }
 
     const rows = await query(
-      `SELECT id, slug, title, difficulty, category, time_limit_ms AS "timeLimitMs", memory_limit_mb AS "memoryLimitMb", created_at AS "createdAt"
+      `SELECT id, slug, title, difficulty, category,
+              COALESCE(time_complexity, 'O(n)') AS "timeComplexity",
+              COALESCE(space_complexity, 'O(1)') AS "spaceComplexity",
+              time_limit_ms AS "timeLimitMs", memory_limit_mb AS "memoryLimitMb", created_at AS "createdAt"
        FROM coding_problems
        WHERE ${clauses.join(' AND ')}
        ORDER BY created_at ASC`,
       params
     );
-    res.json({ success: true, data: rows });
+
+    let solvedSlugs: string[] = [];
+    if (req.user?.userId) {
+      const solvedRows = await query<{ slug: string }>(
+        `SELECT DISTINCT p.slug
+         FROM coding_submissions s
+         JOIN coding_problems p ON p.id = s.problem_id
+         WHERE s.user_id = $1 AND s.verdict = 'ACCEPTED'`,
+        [req.user.userId]
+      ).catch(() => [] as { slug: string }[]);
+      solvedSlugs = solvedRows.map((r) => r.slug);
+    }
+
+    res.json({ success: true, data: rows, solvedSlugs });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -275,6 +371,10 @@ router.get('/problems/:slug', optionalAuth, async (req: AuthRequest, res: Respon
     const row = await queryOne<any>(
       `SELECT id, slug, title, difficulty, category, statement, constraints,
               starter_code AS "starterCode", examples, test_cases AS "testCases",
+              COALESCE(approach_notes, '') AS "approachNotes",
+              COALESCE(time_complexity, 'O(n)') AS "timeComplexity",
+              COALESCE(space_complexity, 'O(1)') AS "spaceComplexity",
+              video_url AS "videoUrl",
               time_limit_ms AS "timeLimitMs", memory_limit_mb AS "memoryLimitMb"
        FROM coding_problems
        WHERE slug = $1 AND is_published = true`,

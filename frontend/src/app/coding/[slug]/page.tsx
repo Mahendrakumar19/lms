@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft, CheckCircle2, Code2, Play, Send, XCircle } from 'lucide-react';
+import { ArrowLeft, BookOpen, CheckCircle2, Code2, Play, RotateCcw, Send, XCircle } from 'lucide-react';
 import { codingApi } from '@/services/api';
 
 type Language = 'javascript' | 'python' | 'cpp' | 'java';
@@ -15,7 +15,7 @@ export default function CodingProblemIDEPage() {
   const [problem, setProblem] = useState<any>(null);
   const [language, setLanguage] = useState<Language>('javascript');
   const [code, setCode] = useState('');
-  const [leftTab, setLeftTab] = useState<'statement' | 'submissions'>('statement');
+  const [leftTab, setLeftTab] = useState<'statement' | 'editorial' | 'submissions'>('statement');
   const [submissions, setSubmissions] = useState<any[]>([]);
   const [running, setRunning] = useState(false);
   const [output, setOutput] = useState<any>(null);
@@ -87,6 +87,14 @@ export default function CodingProblemIDEPage() {
           </select>
           <button
             type="button"
+            title="Reset starter code"
+            onClick={() => setCode(problem?.starterCode?.[language] || '')}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+          >
+            <RotateCcw className="size-3.5" /> Reset
+          </button>
+          <button
+            type="button"
             disabled={running}
             onClick={() => void execute('run')}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-700 disabled:opacity-50"
@@ -115,6 +123,13 @@ export default function CodingProblemIDEPage() {
               className={`rounded-lg px-3 py-1 text-xs font-semibold ${leftTab === 'statement' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'}`}
             >
               Description
+            </button>
+            <button
+              type="button"
+              onClick={() => setLeftTab('editorial')}
+              className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-semibold ${leftTab === 'editorial' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'}`}
+            >
+              <BookOpen className="size-3" /> Editorial
             </button>
             <button
               type="button"
@@ -158,6 +173,30 @@ export default function CodingProblemIDEPage() {
               </>
             )}
 
+            {leftTab === 'editorial' && problem && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap gap-2 text-xs">
+                  <span className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 font-mono text-sky-300">
+                    Time: {problem.timeComplexity || 'O(n)'}
+                  </span>
+                  <span className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 font-mono text-indigo-300">
+                    Space: {problem.spaceComplexity || 'O(1)'}
+                  </span>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-2">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">Optimal Approach</h2>
+                  <p className="text-sm leading-relaxed text-slate-200 whitespace-pre-line">
+                    {problem.approachNotes || 'Try solving it with optimal time and space complexity first! Editorial notes can be added from /admin/coding.'}
+                  </p>
+                </div>
+                {problem.videoUrl && (
+                  <a href={problem.videoUrl} target="_blank" rel="noreferrer" className="inline-block rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-blue-500">
+                    Watch Video Explanation →
+                  </a>
+                )}
+              </div>
+            )}
+
             {leftTab === 'submissions' && (
               <div className="space-y-2">
                 {submissions.length === 0 && <p className="text-xs text-slate-400">No submissions yet.</p>}
@@ -182,6 +221,12 @@ export default function CodingProblemIDEPage() {
           <textarea
             value={code}
             onChange={(e) => setCode(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault();
+                void execute('run');
+              }
+            }}
             spellCheck={false}
             className="flex-1 w-full resize-none bg-[#0D1323] p-5 font-mono text-sm leading-relaxed text-sky-100 focus:outline-none"
           />

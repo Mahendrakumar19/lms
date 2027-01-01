@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, Code2, Search, Trophy, Zap } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ChevronDown, ChevronRight, Code2, Layers, List, Search, Trophy, Zap } from 'lucide-react';
 import { codingApi } from '@/services/api';
 
 type Problem = {
@@ -11,6 +11,8 @@ type Problem = {
   title: string;
   difficulty: 'easy' | 'medium' | 'hard';
   category: string;
+  timeComplexity?: string;
+  spaceComplexity?: string;
   timeLimitMs: number;
 };
 
@@ -24,10 +26,13 @@ const DIFF_STYLE: Record<string, string> = {
 
 export default function CodingArenaPage() {
   const [problems, setProblems] = useState<Problem[]>([]);
+  const [solvedSet, setSolvedSet] = useState<Set<string>>(new Set());
   const [contests, setContests] = useState<any[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderRow[]>([]);
   const [difficulty, setDifficulty] = useState('');
   const [search, setSearch] = useState('');
+  const [viewMode, setViewMode] = useState<'sheet' | 'table'>('sheet');
+  const [collapsedTopics, setCollapsedTopics] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -39,15 +44,35 @@ export default function CodingArenaPage() {
     ])
       .then(([p, l, c]) => {
         setProblems(p?.data || []);
+        setSolvedSet(new Set(Array.isArray(p?.solvedSlugs) ? p.solvedSlugs : []));
         setLeaderboard(l?.data || []);
         setContests(c?.data || []);
       })
       .finally(() => setLoading(false));
   }, [difficulty, search]);
 
+  const totalCount = problems.length;
+  const totalSolved = problems.filter((p) => solvedSet.has(p.slug)).length;
+  const pct = totalCount ? Math.round((totalSolved / totalCount) * 100) : 0;
+
+  const byDiff = (d: 'easy' | 'medium' | 'hard') => {
+    const list = problems.filter((p) => p.difficulty === d);
+    const done = list.filter((p) => solvedSet.has(p.slug)).length;
+    return { done, total: list.length };
+  };
+  const easy = byDiff('easy');
+  const med = byDiff('medium');
+  const hard = byDiff('hard');
+
+  const grouped = problems.reduce<Record<string, Problem[]>>((acc, p) => {
+    const key = p.category || 'General';
+    if (!acc[key]) acc[key] = [];
+    acc[key].push(p);
+    return acc;
+  }, {});
+
   return (
     <div className="min-h-screen bg-[#0B1120] text-slate-100">
-      {/* Header */}
       <header className="sticky top-0 z-20 border-b border-slate-800 bg-[#0B1120]/90 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between px-5 sm:px-8">
           <div className="flex items-center gap-3">
@@ -56,12 +81,12 @@ export default function CodingArenaPage() {
             </div>
             <div>
               <p className="text-sm font-extrabold text-white leading-tight">NG-LMS Code Arena</p>
-              <p className="text-[11px] text-sky-300 font-medium">Local Preview · DSA &amp; Practice Judge</p>
+              <p className="text-[11px] text-sky-300 font-medium">LeetCode &amp; A2Z DSA Sheet Experience</p>
             </div>
           </div>
-          <div className="flex items-center gap-3 text-xs font-semibold">
+          <div className="flex items-center gap-2 text-xs font-semibold">
             <Link href="/student/dashboard" className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-slate-800">
-              Student Dashboard
+              Dashboard
             </Link>
             <Link href="/" className="rounded-lg bg-blue-600 px-3 py-1.5 text-white hover:bg-blue-500">
               Home
@@ -70,24 +95,50 @@ export default function CodingArenaPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1440px] px-5 py-8 sm:px-8 space-y-8">
-        {/* Hero */}
-        <section className="rounded-2xl border border-slate-800 bg-gradient-to-r from-slate-900 via-indigo-950/60 to-slate-900 p-7 sm:p-9">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-500/10 px-3 py-1 text-xs font-semibold text-sky-300">
-            <Zap className="size-3.5" /> Interactive Problem Solving &amp; Live Judge
-          </span>
-          <h1 className="mt-3 text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
-            Master Coding, Algorithms &amp; Technical Interviews
-          </h1>
-          <p className="mt-2 max-w-2xl text-sm text-slate-300">
-            Solve curated problems right inside your browser with instant JavaScript test-case judging, hidden test suites, runtime tracking, and live leaderboard rankings.
-          </p>
+      <main className="mx-auto max-w-[1440px] px-5 py-8 sm:px-8 space-y-7">
+        {/* TUF-Style Progress Hero */}
+        <section className="grid gap-5 rounded-2xl border border-slate-800 bg-gradient-to-r from-slate-900 via-indigo-950/60 to-slate-900 p-6 sm:p-8 lg:grid-cols-[1.3fr_0.7fr] items-center">
+          <div className="space-y-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-500/10 px-3 py-1 text-xs font-semibold text-sky-300">
+              <Zap className="size-3.5" /> Curated DSA Sheet + Live Judge
+            </span>
+            <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+              Master DSA Step by Step
+            </h1>
+            <p className="max-w-xl text-sm text-slate-300">
+              Topic-wise sheets, instant test-case judging, complexity-analyzed editorials, and timed weekly contests.
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-700/80 bg-slate-950/70 p-5 space-y-3">
+            <div className="flex items-baseline justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Your Sheet Progress</span>
+              <span className="text-lg font-black text-white tabular-nums">{totalSolved} / {totalCount} <span className="text-xs font-semibold text-sky-400">({pct}%)</span></span>
+            </div>
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-sky-400 to-blue-500 transition-all duration-300" style={{ width: `${pct}%` }} />
+            </div>
+            <div className="grid grid-cols-3 gap-2 pt-1 text-center text-[11px]">
+              <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/20 py-1.5">
+                <p className="font-bold text-emerald-300 tabular-nums">{easy.done}/{easy.total}</p>
+                <p className="text-slate-400">Easy</p>
+              </div>
+              <div className="rounded-lg bg-amber-500/10 border border-amber-500/20 py-1.5">
+                <p className="font-bold text-amber-300 tabular-nums">{med.done}/{med.total}</p>
+                <p className="text-slate-400">Medium</p>
+              </div>
+              <div className="rounded-lg bg-rose-500/10 border border-rose-500/20 py-1.5">
+                <p className="font-bold text-rose-300 tabular-nums">{hard.done}/{hard.total}</p>
+                <p className="text-slate-400">Hard</p>
+              </div>
+            </div>
+          </div>
         </section>
 
         {/* Contests Banner */}
         {contests.length > 0 && (
           <section className="space-y-3">
-            <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-slate-300">
+            <h2 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-300">
               <Trophy className="size-4 text-amber-400" /> Live &amp; Upcoming Contests
             </h2>
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -117,16 +168,15 @@ export default function CodingArenaPage() {
         )}
 
         <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
-          {/* Problem List */}
           <section className="space-y-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="relative flex-1 min-w-[220px]">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-[200px]">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-500" />
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search problems..."
-                  className="w-full rounded-xl border border-slate-800 bg-slate-900 py-2.5 pl-9 pr-3 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-800 bg-slate-900 py-2 pl-9 pr-3 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none"
                 />
               </div>
               {['', 'easy', 'medium', 'hard'].map((lvl) => (
@@ -134,59 +184,123 @@ export default function CodingArenaPage() {
                   key={lvl || 'all'}
                   type="button"
                   onClick={() => setDifficulty(lvl)}
-                  className={`rounded-xl border px-3.5 py-2 text-xs font-semibold capitalize transition ${
-                    difficulty === lvl
-                      ? 'border-blue-500 bg-blue-600 text-white'
-                      : 'border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                  className={`rounded-xl border px-3 py-2 text-xs font-semibold capitalize transition ${
+                    difficulty === lvl ? 'border-blue-500 bg-blue-600 text-white' : 'border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
                   }`}
                 >
-                  {lvl || 'All Levels'}
+                  {lvl || 'All'}
                 </button>
               ))}
+              <div className="flex rounded-xl border border-slate-800 bg-slate-900 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('sheet')}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${viewMode === 'sheet' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
+                >
+                  <Layers className="size-3.5" /> Sheet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('table')}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${viewMode === 'table' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
+                >
+                  <List className="size-3.5" /> List
+                </button>
+              </div>
             </div>
 
-            <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-800 bg-slate-900 text-[11px] uppercase tracking-wider text-slate-400">
-                  <tr>
-                    <th className="px-5 py-3">Problem</th>
-                    <th className="px-5 py-3">Category</th>
-                    <th className="px-5 py-3">Difficulty</th>
-                    <th className="px-5 py-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/80">
-                  {loading && (
-                    <tr><td colSpan={4} className="px-5 py-8 text-center text-slate-400">Loading problems…</td></tr>
-                  )}
-                  {!loading && problems.length === 0 && (
-                    <tr><td colSpan={4} className="px-5 py-8 text-center text-slate-400">No problems match your filter.</td></tr>
-                  )}
-                  {problems.map((p) => (
-                    <tr key={p.id} className="hover:bg-slate-800/40 transition">
-                      <td className="px-5 py-4 font-semibold text-white">{p.title}</td>
-                      <td className="px-5 py-4 text-xs text-slate-400">{p.category}</td>
-                      <td className="px-5 py-4">
-                        <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold capitalize ${DIFF_STYLE[p.difficulty] || DIFF_STYLE.easy}`}>
-                          {p.difficulty}
-                        </span>
-                      </td>
-                      <td className="px-5 py-4 text-right">
-                        <Link
-                          href={`/coding/${encodeURIComponent(p.slug)}`}
-                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-500"
-                        >
-                          Solve <ArrowRight className="size-3.5" />
-                        </Link>
-                      </td>
+            {loading ? (
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-8 text-center text-sm text-slate-400">Loading problems…</div>
+            ) : problems.length === 0 ? (
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-8 text-center text-sm text-slate-400">No problems match your filter.</div>
+            ) : viewMode === 'sheet' ? (
+              <div className="space-y-3">
+                {Object.entries(grouped).map(([topic, items]) => {
+                  const topicSolved = items.filter((i) => solvedSet.has(i.slug)).length;
+                  const collapsed = Boolean(collapsedTopics[topic]);
+                  return (
+                    <div key={topic} className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70">
+                      <button
+                        type="button"
+                        onClick={() => setCollapsedTopics((prev) => ({ ...prev, [topic]: !prev[topic] }))}
+                        className="flex w-full items-center justify-between px-5 py-3.5 text-left hover:bg-slate-800/40"
+                      >
+                        <div className="flex items-center gap-2">
+                          {collapsed ? <ChevronRight className="size-4 text-slate-400" /> : <ChevronDown className="size-4 text-slate-400" />}
+                          <span className="font-bold text-white text-sm">{topic}</span>
+                        </div>
+                        <span className="text-xs font-semibold text-emerald-400 tabular-nums">{topicSolved} / {items.length} solved</span>
+                      </button>
+                      {!collapsed && (
+                        <div className="divide-y divide-slate-800/70 border-t border-slate-800">
+                          {items.map((p) => {
+                            const done = solvedSet.has(p.slug);
+                            return (
+                              <div key={p.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 hover:bg-slate-800/30">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <CheckCircle2 className={`size-4 flex-shrink-0 ${done ? 'text-emerald-400' : 'text-slate-700'}`} />
+                                  <span className="font-semibold text-sm text-white truncate">{p.title}</span>
+                                  <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold capitalize ${DIFF_STYLE[p.difficulty] || DIFF_STYLE.easy}`}>
+                                    {p.difficulty}
+                                  </span>
+                                  {p.timeComplexity && (
+                                    <span className="hidden sm:inline font-mono text-[10px] text-slate-500">{p.timeComplexity}</span>
+                                  )}
+                                </div>
+                                <Link
+                                  href={`/coding/${encodeURIComponent(p.slug)}`}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-500"
+                                >
+                                  {done ? 'Review' : 'Solve'} <ArrowRight className="size-3.5" />
+                                </Link>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-800 bg-slate-900 text-[11px] uppercase tracking-wider text-slate-400">
+                    <tr>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Problem</th>
+                      <th className="px-4 py-3">Topic</th>
+                      <th className="px-4 py-3">Difficulty</th>
+                      <th className="px-4 py-3 text-right">Action</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {problems.map((p) => {
+                      const done = solvedSet.has(p.slug);
+                      return (
+                        <tr key={p.id} className="hover:bg-slate-800/40">
+                          <td className="px-4 py-3"><CheckCircle2 className={`size-4 ${done ? 'text-emerald-400' : 'text-slate-700'}`} /></td>
+                          <td className="px-4 py-3 font-semibold text-white">{p.title}</td>
+                          <td className="px-4 py-3 text-xs text-slate-400">{p.category}</td>
+                          <td className="px-4 py-3">
+                            <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold capitalize ${DIFF_STYLE[p.difficulty] || DIFF_STYLE.easy}`}>
+                              {p.difficulty}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <Link href={`/coding/${encodeURIComponent(p.slug)}`} className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-500">
+                              {done ? 'Review' : 'Solve'} <ArrowRight className="size-3.5" />
+                            </Link>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </section>
 
-          {/* Leaderboard */}
           <aside className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 h-fit space-y-4">
             <div className="flex items-center gap-2">
               <Trophy className="size-4 text-amber-400" />

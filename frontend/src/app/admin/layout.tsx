@@ -30,7 +30,7 @@ import {
   Search,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
-import { lmsApi } from '@/services/api';
+import { lmsApi, organizationsApi } from '@/services/api';
 import {
   Avatar,
   Modal,
@@ -110,8 +110,46 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const [mounted, setMounted] = useState(false);
   const [jumpOpen, setJumpOpen] = useState(false);
   const [jumpSearch, setJumpSearch] = useState('');
-
   const isLoginPage = pathname === '/admin';
+  const [orgBrand, setOrgBrand] = useState<{ name: string; slug: string; logoUrl?: string | null; primaryColor?: string }>({
+    name: 'NG-LMS',
+    slug: 'default-org',
+    primaryColor: '#2563EB',
+  });
+
+  useEffect(() => {
+    const applyColor = (hex?: string) => {
+      if (hex && /^#[0-9a-fA-F]{6}$/.test(hex)) {
+        document.documentElement.style.setProperty('--brand-primary', hex);
+      }
+    };
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail) {
+        setOrgBrand((prev) => ({ ...prev, ...detail }));
+        applyColor(detail.primaryColor);
+      }
+    };
+    window.addEventListener('org-branding-updated', handler);
+    return () => window.removeEventListener('org-branding-updated', handler);
+  }, []);
+
+  useEffect(() => {
+    if (!authChecked || !token || isLoginPage) return;
+    void organizationsApi.getMyOrg().then((res) => {
+      if (res?.data) {
+        setOrgBrand({
+          name: res.data.name || 'NG-LMS',
+          slug: res.data.slug || 'default-org',
+          logoUrl: res.data.logoUrl || null,
+          primaryColor: res.data.primaryColor || '#2563EB',
+        });
+        if (res.data.primaryColor) {
+          document.documentElement.style.setProperty('--brand-primary', res.data.primaryColor);
+        }
+      }
+    }).catch(() => {});
+  }, [authChecked, token, isLoginPage]);
 
   useEffect(() => {
     initAuth();
@@ -210,13 +248,29 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         {/* Brand Header */}
         <div className="h-16 px-4 border-b border-slate-800 flex items-center justify-between flex-shrink-0">
           <Link href="/admin/dashboard" className="flex items-center gap-2.5 min-w-0">
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center text-slate-950 font-black text-sm flex-shrink-0 shadow-sm">
-              NG
-            </div>
+            {orgBrand.logoUrl ? (
+              <img
+                src={orgBrand.logoUrl}
+                alt={orgBrand.name}
+                className="h-9 w-9 rounded-xl object-cover flex-shrink-0 bg-white/10"
+              />
+            ) : (
+              <div
+                className="h-9 w-9 rounded-xl flex items-center justify-center text-white font-black text-sm flex-shrink-0 shadow-sm"
+                style={{ backgroundColor: orgBrand.primaryColor || '#2563EB' }}
+              >
+                {(orgBrand.name || 'NG').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()}
+              </div>
+            )}
             {!sidebarCollapsed && (
               <div className="min-w-0">
-                <span className="font-bold text-sm text-white block leading-tight truncate">NG-LMS</span>
-                <span className="admin-caption text-amber-400 uppercase tracking-wide font-semibold block">Admin Console</span>
+                <span className="font-bold text-sm text-white block leading-tight truncate">{orgBrand.name || 'NG-LMS'}</span>
+                <span
+                  className="admin-caption uppercase tracking-wide font-semibold block truncate"
+                  style={{ color: orgBrand.primaryColor || '#FBBF24' }}
+                >
+                  {orgBrand.slug === 'default-org' ? 'Admin Console' : `/${orgBrand.slug}`}
+                </span>
               </div>
             )}
           </Link>
@@ -265,7 +319,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                       title={item.label}
                     >
                       {isActive && <motion.span aria-hidden layoutId={reduceMotion ? undefined : 'active-page'}
-                        className="absolute inset-0 -z-10 rounded-lg border border-indigo-300/30 bg-indigo-500/25"
+                        className="absolute inset-0 -z-10 rounded-lg border"
+                        style={{
+                          backgroundColor: `${orgBrand.primaryColor || '#2563EB'}33`,
+                          borderColor: `${orgBrand.primaryColor || '#2563EB'}88`,
+                        }}
                         transition={{ type: 'spring', stiffness: 420, damping: 36 }} />}
                       <span className="flex-shrink-0">{item.icon}</span>
                       {!sidebarCollapsed && <span className="truncate">{item.label}</span>}

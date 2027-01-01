@@ -44,6 +44,37 @@ router.get('/website/public', async (_req: Request, res: Response) => {
   }
 });
 
+// PUBLIC: Isolated tenant portal data by slug (branding + published courses ONLY for that org)
+// GET /api/admin/organizations/public/:slug
+router.get('/organizations/public/:slug', async (req: Request, res: Response) => {
+  try {
+    await ensureOrgBrandingColumns();
+    const slug = param(req.params.slug).trim().toLowerCase();
+    const org = await queryOne<any>(
+      `SELECT id, name, slug, logo_url AS "logoUrl",
+              COALESCE(primary_color, '#2563EB') AS "primaryColor",
+              support_email AS "supportEmail"
+       FROM organizations
+       WHERE LOWER(slug) = $1 AND is_active = true`,
+      [slug]
+    );
+    if (!org) {
+      res.status(404).json({ success: false, error: 'Organization not found or suspended.' });
+      return;
+    }
+    const courses = await query(
+      `SELECT id, title, slug, description, type, duration, price, thumbnail_url AS "thumbnailUrl"
+       FROM courses
+       WHERE organization_id = $1 AND is_published = true
+       ORDER BY created_at DESC`,
+      [org.id]
+    );
+    res.json({ success: true, data: { organization: org, courses } });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // Simple per-IP rate limiter for public error ingestion (max 30 req / min)
 const errorReportHits = new Map<string, { count: number; resetAt: number }>();
 function limitErrorReports(req: Request, res: Response, next: NextFunction): void {

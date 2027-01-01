@@ -405,6 +405,8 @@ export const organizationsApi = {
     fetchWithAuth('/admin/organizations', { method: 'POST', body: JSON.stringify(data) }),
   setStatus: (id: string, isActive: boolean) =>
     fetchWithAuth(`/admin/organizations/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
+  getPublicBySlug: (slug: string) =>
+    fetchWithAuth(`/admin/organizations/public/${encodeURIComponent(slug)}`),
 };
 
 export const integrationsApi = {

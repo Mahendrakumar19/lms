@@ -1,9 +1,26 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { Building2, Palette, Plus, RefreshCw, ShieldCheck, Users } from 'lucide-react';
-import { organizationsApi } from '@/services/api';
+import { Building2, Copy, ExternalLink, Palette, Plus, RefreshCw, ShieldCheck, Upload, Users } from 'lucide-react';
+import { organizationsApi, uploadsApi } from '@/services/api';
 import { Alert, Badge, Button, Input, Modal } from '@/components/ui/design-system';
+
+const ACCENT_PRESETS = [
+  { name: 'Royal Blue', hex: '#2563EB' },
+  { name: 'Indigo', hex: '#4F46E5' },
+  { name: 'Emerald', hex: '#059669' },
+  { name: 'Orange', hex: '#EA580C' },
+  { name: 'Rose', hex: '#E11D48' },
+  { name: 'Violet', hex: '#7C3AED' },
+  { name: 'Cyan', hex: '#0891B2' },
+  { name: 'Amber', hex: '#D97706' },
+];
+
+function broadcastBranding(patch: { name?: string; slug?: string; logoUrl?: string | null; primaryColor?: string }) {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('org-branding-updated', { detail: patch }));
+  }
+}
 
 type Org = {
   id: string;
@@ -83,7 +100,13 @@ export default function AdminOrganizationsPage() {
         supportEmail: branding.supportEmail.trim() || null,
       });
       setMyOrg(res.data);
-      setNotice('Organization branding updated.');
+      broadcastBranding({
+        name: res.data.name,
+        slug: res.data.slug,
+        logoUrl: res.data.logoUrl,
+        primaryColor: res.data.primaryColor,
+      });
+      setNotice('Organization branding saved & applied live.');
       await loadAll();
     } catch (err: any) {
       setError(err?.message || 'Failed to update branding.');
@@ -153,23 +176,159 @@ export default function AdminOrganizationsPage() {
       {error && <Alert variant="danger">{error}</Alert>}
       {notice && <Alert variant="success">{notice}</Alert>}
 
-      {/* Current Org Branding */}
-      <section className="admin-panel admin-panel-padded space-y-4 border">
-        <div className="flex items-center gap-2">
-          <Palette className="size-4 text-blue-700" />
-          <h2 className="text-base font-semibold text-slate-900">
-            Current Organization Branding {myOrg ? `(${myOrg.slug})` : ''}
-          </h2>
-        </div>
-        <form onSubmit={saveBranding} className="grid gap-4 sm:grid-cols-2">
-          <Input label="Organization name" required value={branding.name} onChange={e => setBranding({ ...branding, name: e.target.value })} />
-          <Input label="Support email" type="email" placeholder="support@yourorg.com" value={branding.supportEmail} onChange={e => setBranding({ ...branding, supportEmail: e.target.value })} />
-          <Input label="Logo URL" placeholder="https://..." value={branding.logoUrl} onChange={e => setBranding({ ...branding, logoUrl: e.target.value })} />
-          <Input label="Primary brand color" placeholder="#2563EB" value={branding.primaryColor} onChange={e => setBranding({ ...branding, primaryColor: e.target.value })} />
-          <div className="sm:col-span-2">
-            <Button type="submit" variant="primary" disabled={busy || loading}>
-              {busy ? 'Saving…' : 'Save branding'}
+      {/* Shareable Private Tenant Portal URL */}
+      {myOrg && (
+        <section className="admin-panel flex flex-wrap items-center justify-between gap-3 border p-4" style={{ borderLeft: `4px solid ${branding.primaryColor || '#2563EB'}` }}>
+          <div className="min-w-0">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Private Tenant Portal URL</p>
+            <p className="mt-0.5 truncate font-mono text-sm font-semibold text-slate-900">
+              {typeof window !== 'undefined' ? window.location.origin : ''}/org/{myOrg.slug}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => {
+              const url = `${window.location.origin}/org/${myOrg.slug}`;
+              void navigator.clipboard.writeText(url);
+              setNotice('Tenant portal URL copied.');
+            }}>
+              <Copy className="mr-1.5 size-3.5" /> Copy URL
             </Button>
+            <a
+              href={`/org/${encodeURIComponent(myOrg.slug)}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
+              style={{ backgroundColor: branding.primaryColor || '#2563EB' }}
+            >
+              Open portal <ExternalLink className="ml-1.5 size-3.5" />
+            </a>
+          </div>
+        </section>
+      )}
+
+      {/* Current Org Branding */}
+      <section className="admin-panel admin-panel-padded space-y-5 border">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Palette className="size-4" style={{ color: branding.primaryColor || '#2563EB' }} />
+            <h2 className="text-base font-semibold text-slate-900">
+              Current Organization Branding {myOrg ? `(${myOrg.slug})` : ''}
+            </h2>
+          </div>
+          <span className="text-xs text-slate-500">Changes preview live in the sidebar</span>
+        </div>
+
+        <form onSubmit={saveBranding} className="grid gap-4 sm:grid-cols-2">
+          <Input
+            label="Organization name"
+            required
+            value={branding.name}
+            onChange={e => {
+              const name = e.target.value;
+              setBranding({ ...branding, name });
+              broadcastBranding({ name });
+            }}
+          />
+          <Input
+            label="Support email"
+            type="email"
+            placeholder="support@yourorg.com"
+            value={branding.supportEmail}
+            onChange={e => setBranding({ ...branding, supportEmail: e.target.value })}
+          />
+
+          <div className="space-y-2">
+            <Input
+              label="Logo URL"
+              placeholder="https://..."
+              value={branding.logoUrl}
+              onChange={e => {
+                const logoUrl = e.target.value;
+                setBranding({ ...branding, logoUrl });
+                broadcastBranding({ logoUrl: logoUrl || null });
+              }}
+            />
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              <Upload className="size-3.5" /> Upload logo (B2/S3)
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async e => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  setBusy(true);
+                  setError('');
+                  try {
+                    const res = await uploadsApi.uploadFile(file);
+                    const logoUrl = res.data.url;
+                    setBranding(prev => ({ ...prev, logoUrl }));
+                    broadcastBranding({ logoUrl });
+                    setNotice('Logo uploaded! Click "Save branding" to persist.');
+                  } catch (err: any) {
+                    setError(err?.message || 'Logo upload failed.');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              />
+            </label>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-sm font-medium text-slate-700">Primary brand color</label>
+            <div className="flex items-center gap-2">
+              <input
+                type="color"
+                aria-label="Pick brand accent color"
+                value={/^#[0-9a-fA-F]{6}$/.test(branding.primaryColor) ? branding.primaryColor : '#2563EB'}
+                onChange={e => {
+                  const primaryColor = e.target.value.toUpperCase();
+                  setBranding({ ...branding, primaryColor });
+                  broadcastBranding({ primaryColor });
+                }}
+                className="h-10 w-12 cursor-pointer rounded-lg border border-slate-300 bg-white p-1"
+              />
+              <input
+                type="text"
+                value={branding.primaryColor}
+                onChange={e => {
+                  const primaryColor = e.target.value;
+                  setBranding({ ...branding, primaryColor });
+                  if (/^#[0-9a-fA-F]{6}$/.test(primaryColor)) broadcastBranding({ primaryColor });
+                }}
+                className="flex-1 rounded-xl border border-slate-300 px-3 py-2 font-mono text-sm"
+                placeholder="#2563EB"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {ACCENT_PRESETS.map(p => (
+                <button
+                  key={p.hex}
+                  type="button"
+                  title={p.name}
+                  onClick={() => {
+                    setBranding({ ...branding, primaryColor: p.hex });
+                    broadcastBranding({ primaryColor: p.hex });
+                  }}
+                  className={`size-6 rounded-full border-2 transition-transform hover:scale-110 ${
+                    branding.primaryColor.toUpperCase() === p.hex ? 'border-slate-900 scale-110' : 'border-white shadow'
+                  }`}
+                  style={{ backgroundColor: p.hex }}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div className="sm:col-span-2 flex items-center gap-3">
+            <button
+              type="submit"
+              disabled={busy || loading}
+              className="rounded-xl px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
+              style={{ backgroundColor: branding.primaryColor || '#2563EB' }}
+            >
+              {busy ? 'Saving…' : 'Save branding'}
+            </button>
           </div>
         </form>
       </section>

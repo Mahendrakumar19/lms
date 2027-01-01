@@ -21,6 +21,7 @@ import {
   Globe,
   Video,
   Plug,
+  Code2,
   LogOut,
   ChevronLeft,
   ChevronRight,
@@ -77,6 +78,7 @@ const navGroups: NavGroup[] = [
     items: [
       { key: 'exams', label: 'Exams', href: '/admin/exams', icon: <ShieldCheck className="w-4 h-4" /> },
       { key: 'exam-security', label: 'Exam Security', href: '/admin/exam-security', icon: <ShieldCheck className="w-4 h-4" /> },
+      { key: 'coding-admin', label: 'Code Arena', href: '/admin/coding', icon: <Code2 className="w-4 h-4" /> },
     ],
   },
   {

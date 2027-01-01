@@ -475,6 +475,26 @@ export const integrationsApi = {
     fetchWithAuth(`/integrations/secrets/${provider}`, { method: 'DELETE' }),
 };
 
+export const codingApi = {
+  getProblems: (params?: { difficulty?: string; category?: string; search?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.difficulty) q.append('difficulty', params.difficulty);
+    if (params?.category) q.append('category', params.category);
+    if (params?.search) q.append('search', params.search);
+    return fetchWithAuth(`/coding/problems?${q.toString()}`);
+  },
+  getProblem: (slug: string) => fetchWithAuth(`/coding/problems/${encodeURIComponent(slug)}`),
+  runCode: (data: { slug: string; language: 'javascript' | 'python' | 'cpp' | 'java'; code: string; mode: 'run' | 'submit' }) =>
+    fetchWithAuth('/coding/run', { method: 'POST', body: JSON.stringify(data) }),
+  getMySubmissions: () => fetchWithAuth('/coding/submissions/me'),
+  getLeaderboard: () => fetchWithAuth('/coding/leaderboard'),
+  getContests: () => fetchWithAuth('/coding/contests'),
+  createProblem: (data: any) => fetchWithAuth('/coding/problems', { method: 'POST', body: JSON.stringify(data) }),
+  deleteProblem: (id: string) => fetchWithAuth(`/coding/problems/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  createContest: (data: { title: string; slug: string; description?: string; startAt: string; endAt: string; problemSlugs: string[] }) =>
+    fetchWithAuth('/coding/contests', { method: 'POST', body: JSON.stringify(data) }),
+};
+
 export const uploadsApi = {
   uploadFile: (file: File) => {
     const fd = new FormData();

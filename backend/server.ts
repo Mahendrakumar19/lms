@@ -27,6 +27,7 @@ import integrationsRouter, { workWebhookQueue } from './routes/integrations';
 import publicApiV1Router from './routes/publicApiV1';
 import dripRouter from './routes/drip';
 import onboardingRouter from './routes/onboarding';
+import codingRouter from './routes/coding';
 import admissionsRouter from './routes/admissions';
 import facultiesRouter from './routes/faculties';
 import uploadsRouter from './routes/uploads';
@@ -179,6 +180,7 @@ app.use('/api/auth', rateLimiters.auth, authRouter);
 // These routers already use the global general limit.
 app.use('/api/lms/drip', dripRouter);
 app.use('/api/onboarding', onboardingRouter);
+app.use('/api/coding', codingRouter);
 app.use('/api/lms', lmsRouter);
 
 // Live Classes routes - with specific rate limiting

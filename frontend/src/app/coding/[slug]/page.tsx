@@ -1,0 +1,221 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
+import { ArrowLeft, CheckCircle2, Code2, Play, Send, XCircle } from 'lucide-react';
+import { codingApi } from '@/services/api';
+
+type Language = 'javascript' | 'python' | 'cpp' | 'java';
+
+export default function CodingProblemIDEPage() {
+  const params = useParams();
+  const slug = typeof params?.slug === 'string' ? params.slug : '';
+
+  const [problem, setProblem] = useState<any>(null);
+  const [language, setLanguage] = useState<Language>('javascript');
+  const [code, setCode] = useState('');
+  const [leftTab, setLeftTab] = useState<'statement' | 'submissions'>('statement');
+  const [submissions, setSubmissions] = useState<any[]>([]);
+  const [running, setRunning] = useState(false);
+  const [output, setOutput] = useState<any>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!slug) return;
+    codingApi.getProblem(slug)
+      .then((res) => {
+        setProblem(res.data);
+        setCode(res.data?.starterCode?.javascript || '// Write function solve(input) here\n');
+      })
+      .catch((err) => setError(err?.message || 'Problem not found.'));
+  }, [slug]);
+
+  useEffect(() => {
+    if (leftTab === 'submissions') {
+      void codingApi.getMySubmissions().then((r) => setSubmissions(r?.data || [])).catch(() => {});
+    }
+  }, [leftTab]);
+
+  async function execute(mode: 'run' | 'submit') {
+    setRunning(true);
+    setError('');
+    setOutput(null);
+    try {
+      const res = await codingApi.runCode({ slug, language, code, mode });
+      setOutput(res.data);
+      if (mode === 'submit') {
+        void codingApi.getMySubmissions().then((r) => setSubmissions(r?.data || [])).catch(() => {});
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Execution failed. Sign in to run & submit code.');
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  if (!problem && !error) {
+    return <div className="flex min-h-screen items-center justify-center bg-[#0B1120] text-slate-300 text-sm">Loading IDE…</div>;
+  }
+
+  return (
+    <div className="flex h-screen flex-col bg-[#0B1120] text-slate-100">
+      {/* Top IDE Toolbar */}
+      <header className="flex h-14 items-center justify-between border-b border-slate-800 bg-[#0F172A] px-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <Link href="/coding" className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800">
+            <ArrowLeft className="size-3.5" /> Problems
+          </Link>
+          <Code2 className="size-4 text-sky-400" />
+          <h1 className="truncate text-sm font-bold text-white">{problem?.title || slug}</h1>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <select
+            value={language}
+            onChange={(e) => {
+              const next = e.target.value as Language;
+              setLanguage(next);
+              if (problem?.starterCode?.[next]) setCode(problem.starterCode[next]);
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-200"
+          >
+            <option value="javascript">JavaScript (Live Sandbox)</option>
+            <option value="python">Python (Judge0 ready)</option>
+            <option value="cpp">C++ (Judge0 ready)</option>
+            <option value="java">Java (Judge0 ready)</option>
+          </select>
+          <button
+            type="button"
+            disabled={running}
+            onClick={() => void execute('run')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-700 disabled:opacity-50"
+          >
+            <Play className="size-3.5" /> Run Code
+          </button>
+          <button
+            type="button"
+            disabled={running}
+            onClick={() => void execute('submit')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+          >
+            <Send className="size-3.5" /> {running ? 'Running…' : 'Submit'}
+          </button>
+        </div>
+      </header>
+
+      {/* Split Screen */}
+      <div className="grid flex-1 min-h-0 lg:grid-cols-[0.9fr_1.1fr]">
+        {/* Left: Problem Statement & Submissions */}
+        <section className="flex flex-col border-r border-slate-800 overflow-y-auto">
+          <div className="flex gap-2 border-b border-slate-800 px-4 py-2.5">
+            <button
+              type="button"
+              onClick={() => setLeftTab('statement')}
+              className={`rounded-lg px-3 py-1 text-xs font-semibold ${leftTab === 'statement' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'}`}
+            >
+              Description
+            </button>
+            <button
+              type="button"
+              onClick={() => setLeftTab('submissions')}
+              className={`rounded-lg px-3 py-1 text-xs font-semibold ${leftTab === 'submissions' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'}`}
+            >
+              My Submissions
+            </button>
+          </div>
+
+          <div className="p-5 space-y-5 text-sm">
+            {leftTab === 'statement' && problem && (
+              <>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold capitalize text-emerald-300">
+                    {problem.difficulty}
+                  </span>
+                  <span className="text-xs text-slate-400">{problem.category}</span>
+                </div>
+                <p className="whitespace-pre-line leading-relaxed text-slate-200">{problem.statement}</p>
+
+                {Array.isArray(problem.examples) && problem.examples.length > 0 && (
+                  <div className="space-y-3">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">Examples</h2>
+                    {problem.examples.map((ex: any, i: number) => (
+                      <div key={i} className="rounded-xl border border-slate-800 bg-slate-900 p-3.5 font-mono text-xs space-y-1">
+                        <p><span className="text-slate-400">Input:</span> {ex.input}</p>
+                        <p><span className="text-slate-400">Output:</span> <span className="text-emerald-300">{ex.output}</span></p>
+                        {ex.explanation && <p className="font-sans text-slate-400 pt-1">{ex.explanation}</p>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {problem.constraints && (
+                  <div>
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Constraints</h2>
+                    <pre className="rounded-xl border border-slate-800 bg-slate-900 p-3 text-xs text-slate-300 whitespace-pre-wrap">{problem.constraints}</pre>
+                  </div>
+                )}
+              </>
+            )}
+
+            {leftTab === 'submissions' && (
+              <div className="space-y-2">
+                {submissions.length === 0 && <p className="text-xs text-slate-400">No submissions yet.</p>}
+                {submissions.map((s) => (
+                  <div key={s.id} className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 p-3 text-xs">
+                    <div>
+                      <p className="font-semibold text-white">{s.problemTitle}</p>
+                      <p className="text-slate-400">{s.language} · {s.passedCount}/{s.totalCount} passed · {s.runtimeMs}ms</p>
+                    </div>
+                    <span className={`font-bold ${s.verdict === 'ACCEPTED' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {s.verdict}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Right: Code Editor + Output Console */}
+        <section className="flex flex-col min-h-0">
+          <textarea
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            spellCheck={false}
+            className="flex-1 w-full resize-none bg-[#0D1323] p-5 font-mono text-sm leading-relaxed text-sky-100 focus:outline-none"
+          />
+
+          <div className="h-56 border-t border-slate-800 bg-[#0F172A] p-4 overflow-y-auto space-y-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Test Results &amp; Console</p>
+            {error && <p className="rounded-lg bg-rose-500/15 border border-rose-500/30 p-2.5 text-xs text-rose-300">{error}</p>}
+            {!output && !error && <p className="text-xs text-slate-500">Click &ldquo;Run Code&rdquo; or &ldquo;Submit&rdquo; to evaluate your solution.</p>}
+            {output && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className={`inline-flex items-center gap-1.5 text-sm font-extrabold ${output.verdict === 'ACCEPTED' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    {output.verdict === 'ACCEPTED' ? <CheckCircle2 className="size-4" /> : <XCircle className="size-4" />}
+                    {output.verdict}
+                  </span>
+                  <span className="text-xs text-slate-400">{output.passedCount}/{output.totalCount} passed · {output.runtimeMs}ms</span>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {(output.results || []).map((r: any) => (
+                    <div key={r.index} className={`rounded-lg border p-2.5 font-mono text-[11px] ${r.passed ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-rose-500/30 bg-rose-500/10'}`}>
+                      <p className="font-bold text-white">Case {r.index} {r.hidden ? '(Hidden)' : ''} — {r.passed ? 'PASS' : 'FAIL'}</p>
+                      {r.error ? (
+                        <p className="text-rose-300">{r.error}</p>
+                      ) : !r.hidden ? (
+                        <p className="text-slate-300">Expected: {JSON.stringify(r.expected)} | Got: {JSON.stringify(r.actual)}</p>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

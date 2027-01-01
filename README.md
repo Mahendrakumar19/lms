@@ -29,7 +29,7 @@ Most open-source LMS repos stop at basic video playlists and single-tenant quizz
 - **High-Stakes Exam Operations** — Dynamic Exam Builder, Question Bank with CSV import & images, shift/session scheduling, test center management, invigilator workflows, real-time Socket.IO proctoring, and strict result evaluation.
 - **Courses, Access Codes & Certificates** — Structured lessons, drip rules, live classes, Razorpay payments + verified webhooks, course access codes, and verifiable certificates (`/verify/[id]`).
 - **BYOK Integrations Vault & Public API** — Encrypted per-tenant secrets (`Razorpay`, `Brevo`, `S3/Backblaze B2`, `Gemini`), `/api/v1` REST API, and HMAC-signed outbound webhooks.
-- **Code Arena *(Unlisted Open Beta)*** — LeetCode × takeUforward–style DSA practice sheet, split-screen IDE, hidden test cases, editorial notes, bookmarks, personal revision notes, feedback modal, and **12-language runner architecture** (`JavaScript` live sandbox out-of-the-box; `TypeScript`, `Python`, `C++`, `C`, `Java`, `Go`, `Rust`, `C#`, `Kotlin`, `PHP`, `Ruby` ready via Judge0 CE or self-hosted Piston).
+- **Code Arena *(Unlisted Open Beta)*** — LeetCode × takeUforward–style DSA practice sheet, **Monaco Editor** (VS Code engine) split-screen IDE, hidden test cases, editorial notes, bookmarks, personal revision notes, feedback modal, and **12-language runner architecture** (`JavaScript` live sandbox out-of-the-box; `TypeScript`, `Python`, `C++`, `C`, `Java`, `Go`, `Rust`, `C#`, `Kotlin`, `PHP`, `Ruby` ready via Judge0 CE or self-hosted Piston).
 
 ---
 
@@ -158,7 +158,7 @@ Open `http://localhost:3000` (and `http://localhost:3000/coding` for the Code Ar
 
 We welcome bug reports, security reviews, performance improvements, and PRs! Great places to start:
 
-- **Code Arena IDE:** Upgrade textarea editor to Monaco/CodeMirror with syntax highlighting & keyboard shortcuts.
+- **Code Arena IDE Enhancements:** Add custom stdin/stdout scratchpad, Vim keybindings toggle, and saved code drafts per language.
 - **Multi-Language Test Harnesses:** Add typed JSON input/output harnesses for C++, Java, Go, and Rust problems.
 - **Accessibility & Mobile UX:** Audit responsive layouts across `/coding`, `/exams`, and `/student/dashboard`.
 - **Automated Tests:** Expand unit/integration tests for tenant isolation, RBAC, and exam submissions.

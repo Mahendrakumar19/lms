@@ -1,10 +1,51 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ArrowLeft, BookOpen, CheckCircle2, Code2, Copy, MessageSquarePlus, Play, RotateCcw, Send, Star, StickyNote, XCircle } from 'lucide-react';
 import { codingApi } from '@/services/api';
+
+const MonacoEditor = dynamic(() => import('@monaco-editor/react'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex flex-1 items-center justify-center bg-[#0D1323] font-mono text-xs text-slate-400">
+      Loading Monaco Editor…
+    </div>
+  ),
+});
+
+function toMonacoLanguage(lang: string): string {
+  switch (lang) {
+    case 'javascript':
+      return 'javascript';
+    case 'typescript':
+      return 'typescript';
+    case 'python':
+      return 'python';
+    case 'cpp':
+      return 'cpp';
+    case 'c':
+      return 'c';
+    case 'java':
+      return 'java';
+    case 'go':
+      return 'go';
+    case 'rust':
+      return 'rust';
+    case 'csharp':
+      return 'csharp';
+    case 'kotlin':
+      return 'kotlin';
+    case 'php':
+      return 'php';
+    case 'ruby':
+      return 'ruby';
+    default:
+      return 'plaintext';
+  }
+}
 
 type LanguageOption = {
   id: string;
@@ -41,6 +82,7 @@ export default function CodingProblemIDEPage() {
   const [running, setRunning] = useState(false);
   const [output, setOutput] = useState<any>(null);
   const [error, setError] = useState('');
+  const runRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     codingApi.getLanguages()
@@ -91,6 +133,10 @@ export default function CodingProblemIDEPage() {
       setRunning(false);
     }
   }
+
+  useEffect(() => {
+    runRef.current = () => void execute('run');
+  });
 
   if (!problem && !error) {
     return <div className="flex min-h-screen items-center justify-center bg-[#0B1120] text-slate-300 text-sm">Loading IDE…</div>;
@@ -347,21 +393,35 @@ export default function CodingProblemIDEPage() {
           </div>
         </section>
 
-        {/* Right: Code Editor + Output Console */}
+        {/* Right: Monaco Code Editor + Output Console */}
         <section className="flex flex-col min-h-0">
-          <textarea
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                e.preventDefault();
-                void execute('run');
-              }
-            }}
-            spellCheck={false}
-            style={{ fontSize: `${fontSize}px` }}
-            className="flex-1 w-full resize-none bg-[#0D1323] p-5 font-mono leading-relaxed text-sky-100 focus:outline-none"
-          />
+          <div className="flex-1 min-h-0 w-full bg-[#0D1323]">
+            <MonacoEditor
+              height="100%"
+              language={toMonacoLanguage(language)}
+              theme="vs-dark"
+              value={code}
+              onChange={(val) => setCode(val ?? '')}
+              onMount={(editor, monaco) => {
+                editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+                  runRef.current();
+                });
+              }}
+              options={{
+                fontSize,
+                fontFamily: "'JetBrains Mono', 'Fira Code', Consolas, monospace",
+                minimap: { enabled: false },
+                scrollBeyondLastLine: false,
+                automaticLayout: true,
+                tabSize: 2,
+                wordWrap: 'on',
+                padding: { top: 14, bottom: 14 },
+                bracketPairColorization: { enabled: true },
+                smoothScrolling: true,
+                renderLineHighlight: 'all',
+              }}
+            />
+          </div>
 
           <div className="h-56 border-t border-slate-800 bg-[#0F172A] p-4 overflow-y-auto space-y-2">
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Test Results &amp; Console</p>

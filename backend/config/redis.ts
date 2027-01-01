@@ -23,10 +23,15 @@ const connectionOptions: RedisOptions = {
   noDelay: true,
 };
 
-export const redis = process.env.REDIS_URL
-  ? new Redis(process.env.REDIS_URL, {
+const rawRedisUrl = process.env.REDIS_URL?.trim();
+const normalizedRedisUrl = rawRedisUrl?.includes('upstash.io')
+  ? rawRedisUrl.replace(/^redis:\/\//, 'rediss://')
+  : rawRedisUrl;
+
+export const redis = normalizedRedisUrl
+  ? new Redis(normalizedRedisUrl, {
       ...connectionOptions,
-      tls: process.env.REDIS_URL.startsWith('rediss://') ? {} : undefined,
+      tls: normalizedRedisUrl.startsWith('rediss://') ? {} : undefined,
     })
   : new Redis({
     ...connectionOptions,

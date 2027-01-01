@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Plus_Jakarta_Sans } from 'next/font/google';
 import './globals.css';
 import SystemGate from '@/components/SystemGate';
+import { ThemeProvider } from '@/components/ThemeProvider';
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ['latin'],
@@ -21,9 +22,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={plusJakartaSans.variable}>
-      <body className="font-sans antialiased selection:bg-blue-600 selection:text-white bg-gradient-to-b from-slate-50 to-white">
-        <SystemGate>{children}</SystemGate>
+    <html lang="en" className={plusJakartaSans.variable} suppressHydrationWarning>
+      <body className="font-sans antialiased selection:bg-blue-600 selection:text-white bg-gradient-to-b from-slate-50 to-white transition-colors duration-200">
+        <ThemeProvider>
+          <SystemGate>{children}</SystemGate>
+        </ThemeProvider>
       </body>
     </html>
   );

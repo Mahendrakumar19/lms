@@ -398,7 +398,23 @@ export const examBuilderApi = {
 
 export const organizationsApi = {
   getMyOrg: () => fetchWithAuth('/admin/organization'),
-  updateMyOrg: (data: { name?: string; slug?: string; logoUrl?: string | null; primaryColor?: string; themePreset?: 'midnight' | 'aurora' | 'sunset'; supportEmail?: string | null }) =>
+  updateMyOrg: (data: {
+    name?: string;
+    slug?: string;
+    logoUrl?: string | null;
+    primaryColor?: string;
+    themePreset?: 'midnight' | 'aurora' | 'sunset';
+    supportEmail?: string | null;
+    portalCms?: {
+      announcement?: string;
+      heroBadge?: string;
+      heroTitle?: string;
+      heroSubtitle?: string;
+      ctaText?: string;
+      aboutTitle?: string;
+      aboutText?: string;
+    };
+  }) =>
     fetchWithAuth('/admin/organization', { method: 'PATCH', body: JSON.stringify(data) }),
   listAll: () => fetchWithAuth('/admin/organizations'),
   create: (data: { name: string; slug: string; adminName: string; adminEmail: string; adminPassword: string }) =>

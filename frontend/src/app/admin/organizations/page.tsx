@@ -1,9 +1,9 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { Building2, Copy, ExternalLink, Palette, Plus, RefreshCw, ShieldCheck, Upload, Users } from 'lucide-react';
+import { Building2, Copy, ExternalLink, Globe, Palette, Plus, RefreshCw, ShieldCheck, Upload, Users } from 'lucide-react';
 import { organizationsApi, uploadsApi } from '@/services/api';
-import { Alert, Badge, Button, Input, Modal } from '@/components/ui/design-system';
+import { Alert, Badge, Button, Input, Modal, Textarea } from '@/components/ui/design-system';
 
 const ACCENT_PRESETS = [
   { name: 'Royal Blue', hex: '#2563EB' },
@@ -45,6 +45,15 @@ type Org = {
 export default function AdminOrganizationsPage() {
   const [myOrg, setMyOrg] = useState<Org | null>(null);
   const [branding, setBranding] = useState({ name: '', slug: '', logoUrl: '', primaryColor: '#2563EB', themePreset: 'midnight' as 'midnight' | 'aurora' | 'sunset', supportEmail: '' });
+  const [cms, setCms] = useState({
+    announcement: '',
+    heroBadge: 'Official Learning & Exam Portal',
+    heroTitle: '',
+    heroSubtitle: '',
+    ctaText: 'Join now',
+    aboutTitle: '',
+    aboutText: '',
+  });
   const [orgs, setOrgs] = useState<Org[]>([]);
   const [isSuperAdminView, setIsSuperAdminView] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -74,6 +83,16 @@ export default function AdminOrganizationsPage() {
           primaryColor: own.data.primaryColor || '#2563EB',
           themePreset: own.data.themePreset || 'midnight',
           supportEmail: own.data.supportEmail || '',
+        });
+        const pc = own.data.portalCms || {};
+        setCms({
+          announcement: pc.announcement || '',
+          heroBadge: pc.heroBadge || 'Official Learning & Exam Portal',
+          heroTitle: pc.heroTitle || '',
+          heroSubtitle: pc.heroSubtitle || '',
+          ctaText: pc.ctaText || 'Join now',
+          aboutTitle: pc.aboutTitle || '',
+          aboutText: pc.aboutText || '',
         });
       }
       try {
@@ -108,6 +127,15 @@ export default function AdminOrganizationsPage() {
         primaryColor: branding.primaryColor || '#2563EB',
         themePreset: branding.themePreset,
         supportEmail: branding.supportEmail.trim() || null,
+        portalCms: {
+          announcement: cms.announcement.trim(),
+          heroBadge: cms.heroBadge.trim(),
+          heroTitle: cms.heroTitle.trim(),
+          heroSubtitle: cms.heroSubtitle.trim(),
+          ctaText: cms.ctaText.trim(),
+          aboutTitle: cms.aboutTitle.trim(),
+          aboutText: cms.aboutText.trim(),
+        },
       });
       setMyOrg(res.data);
       broadcastBranding({
@@ -389,6 +417,83 @@ export default function AdminOrganizationsPage() {
               style={{ backgroundColor: branding.primaryColor || '#2563EB' }}
             >
               {busy ? 'Saving…' : 'Save branding'}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* Tenant Portal CMS */}
+      <section className="admin-panel admin-panel-padded space-y-4 border">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Globe className="size-4" style={{ color: branding.primaryColor || '#2563EB' }} />
+            <h2 className="text-base font-semibold text-slate-900">Tenant Portal CMS (/org/{myOrg?.slug || 'slug'})</h2>
+          </div>
+          <span className="text-xs text-slate-500">Customize your organization&apos;s public landing page</span>
+        </div>
+        <form onSubmit={saveBranding} className="grid gap-4 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <Input
+              label="Top announcement banner (optional)"
+              placeholder="Admissions open for 2027 batch — Apply before 31st Jan!"
+              value={cms.announcement}
+              onChange={e => setCms({ ...cms, announcement: e.target.value })}
+            />
+          </div>
+          <Input
+            label="Hero badge text"
+            placeholder="Official Learning & Exam Portal"
+            value={cms.heroBadge}
+            onChange={e => setCms({ ...cms, heroBadge: e.target.value })}
+          />
+          <Input
+            label="Header CTA button text"
+            placeholder="Join now"
+            value={cms.ctaText}
+            onChange={e => setCms({ ...cms, ctaText: e.target.value })}
+          />
+          <div className="sm:col-span-2">
+            <Input
+              label="Hero headline (leave blank to use org name)"
+              placeholder={`Learn & Excel with ${branding.name || 'Your Organization'}`}
+              value={cms.heroTitle}
+              onChange={e => setCms({ ...cms, heroTitle: e.target.value })}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <Textarea
+              label="Hero subtitle"
+              rows={2}
+              placeholder="Access courses, mock tests, live classes, and verified certificates."
+              value={cms.heroSubtitle}
+              onChange={e => setCms({ ...cms, heroSubtitle: e.target.value })}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <Input
+              label="About section title"
+              placeholder={`About ${branding.name || 'Our Academy'}`}
+              value={cms.aboutTitle}
+              onChange={e => setCms({ ...cms, aboutTitle: e.target.value })}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <Textarea
+              label="About section description"
+              rows={3}
+              placeholder="Tell students what makes your institute unique..."
+              value={cms.aboutText}
+              onChange={e => setCms({ ...cms, aboutText: e.target.value })}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <button
+              type="submit"
+              disabled={busy || loading}
+              className="rounded-xl px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
+              style={{ backgroundColor: branding.primaryColor || '#2563EB' }}
+            >
+              {busy ? 'Publishing…' : 'Save & Publish Portal CMS'}
             </button>
           </div>
         </form>

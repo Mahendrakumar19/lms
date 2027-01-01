@@ -14,6 +14,15 @@ type OrgPortalData = {
     logoUrl?: string | null;
     primaryColor: string;
     supportEmail?: string | null;
+    portalCms?: {
+      announcement?: string;
+      heroBadge?: string;
+      heroTitle?: string;
+      heroSubtitle?: string;
+      ctaText?: string;
+      aboutTitle?: string;
+      aboutText?: string;
+    };
   };
   courses: {
     id: string;
@@ -66,10 +75,18 @@ export default function TenantPortalPage() {
 
   const { organization: org, courses } = data;
   const accent = org.primaryColor || '#2563EB';
+  const cms = org.portalCms || {};
   const initials = org.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
+      {/* Optional Announcement Banner */}
+      {cms.announcement && (
+        <div className="px-4 py-2 text-center text-xs font-semibold text-white" style={{ backgroundColor: accent }}>
+          {cms.announcement}
+        </div>
+      )}
+
       {/* Branded Header */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
@@ -91,21 +108,23 @@ export default function TenantPortalPage() {
               Sign in
             </Link>
             <Link href="/auth/register" className="rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm" style={{ backgroundColor: accent }}>
-              Join now
+              {cms.ctaText || 'Join now'}
             </Link>
           </div>
         </div>
       </header>
 
       {/* Hero */}
-      <section className="px-4 py-14 text-white sm:px-6" style={{ background: `linear-gradient(135deg, #0F172A 0%, ${accent} 100%)` }}>
+      <section className="px-4 py-16 sm:px-6" style={{ background: `linear-gradient(135deg, #0F172A 0%, ${accent} 100%)` }}>
         <div className="mx-auto max-w-6xl space-y-4">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold">
-            <ShieldCheck className="size-3.5" /> Official Learning &amp; Exam Portal
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold" style={{ color: '#FFFFFF' }}>
+            <ShieldCheck className="size-3.5" /> {cms.heroBadge || 'Official Learning & Exam Portal'}
           </span>
-          <h1 className="max-w-2xl text-3xl font-extrabold tracking-tight sm:text-5xl">{org.name}</h1>
-          <p className="max-w-xl text-sm text-white/85 sm:text-base">
-            Access courses, assessments, and certificates exclusively curated for {org.name}.
+          <h1 className="max-w-3xl text-3xl font-extrabold tracking-tight sm:text-5xl" style={{ color: '#FFFFFF' }}>
+            {cms.heroTitle || org.name}
+          </h1>
+          <p className="max-w-xl text-sm sm:text-base" style={{ color: 'rgba(255,255,255,0.88)' }}>
+            {cms.heroSubtitle || `Access courses, assessments, and certificates exclusively curated for ${org.name}.`}
           </p>
         </div>
       </section>
@@ -155,6 +174,16 @@ export default function TenantPortalPage() {
           </div>
         )}
       </main>
+
+      {/* Optional About Section */}
+      {(cms.aboutTitle || cms.aboutText) && (
+        <section className="border-t border-slate-200 bg-white px-4 py-12 sm:px-6">
+          <div className="mx-auto max-w-6xl space-y-3">
+            <h2 className="text-xl font-bold text-slate-900">{cms.aboutTitle || `About ${org.name}`}</h2>
+            {cms.aboutText && <p className="max-w-3xl text-sm leading-relaxed text-slate-600">{cms.aboutText}</p>}
+          </div>
+        </section>
+      )}
 
       {/* Footer */}
       <footer className="border-t border-slate-200 bg-white px-4 py-6 text-center text-xs text-slate-500">

@@ -54,7 +54,8 @@ router.get('/organizations/public/:slug', async (req: Request, res: Response) =>
       `SELECT id, name, slug, logo_url AS "logoUrl",
               COALESCE(primary_color, '#2563EB') AS "primaryColor",
               COALESCE(theme_preset, 'midnight') AS "themePreset",
-              support_email AS "supportEmail"
+              support_email AS "supportEmail",
+              COALESCE(portal_cms, '{}'::jsonb) AS "portalCms"
        FROM organizations
        WHERE LOWER(slug) = $1 AND is_active = true`,
       [slug]
@@ -217,7 +218,8 @@ router.get('/organization', async (req: AuthRequest, res: Response, next: NextFu
               logo_url AS "logoUrl",
               COALESCE(primary_color, '#2563EB') AS "primaryColor",
               COALESCE(theme_preset, 'midnight') AS "themePreset",
-              support_email AS "supportEmail"
+              support_email AS "supportEmail",
+              COALESCE(portal_cms, '{}'::jsonb) AS "portalCms"
        FROM organizations WHERE id = $1 AND is_active`,
       [orgOf(req)]
     );
@@ -229,6 +231,16 @@ router.get('/organization', async (req: AuthRequest, res: Response, next: NextFu
   } catch (error) { next(error); }
 });
 
+const portalCmsSchema = z.object({
+  announcement: z.string().trim().max(240).optional(),
+  heroBadge: z.string().trim().max(80).optional(),
+  heroTitle: z.string().trim().max(160).optional(),
+  heroSubtitle: z.string().trim().max(400).optional(),
+  ctaText: z.string().trim().max(60).optional(),
+  aboutTitle: z.string().trim().max(120).optional(),
+  aboutText: z.string().trim().max(1000).optional(),
+});
+
 const organizationUpdate = z.object({
   name: organizationName.optional(),
   slug: z.string().trim().toLowerCase().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(120).optional(),
@@ -236,6 +248,7 @@ const organizationUpdate = z.object({
   primaryColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   themePreset: z.enum(['midnight', 'aurora', 'sunset']).optional(),
   supportEmail: z.string().trim().email().max(150).optional().nullable(),
+  portalCms: portalCmsSchema.optional(),
 });
 
 router.patch('/organization', async (req: AuthRequest, res: Response, next: NextFunction) => {
@@ -247,7 +260,7 @@ router.patch('/organization', async (req: AuthRequest, res: Response, next: Next
   try {
     await ensureOrgBrandingColumns();
     await execute(`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS theme_preset VARCHAR(32) DEFAULT 'midnight'`);
-    const { name, slug, logoUrl, primaryColor, themePreset, supportEmail } = parsed.data;
+    const { name, slug, logoUrl, primaryColor, themePreset, supportEmail, portalCms } = parsed.data;
     const targetOrgId = orgOf(req);
     const safeSlug = targetOrgId === 'default-org' ? null : (slug ?? null);
     const organization = await queryOne(
@@ -257,13 +270,15 @@ router.patch('/organization', async (req: AuthRequest, res: Response, next: Next
            logo_url = COALESCE($3, logo_url),
            primary_color = COALESCE($4, primary_color),
            theme_preset = COALESCE($5, theme_preset),
-           support_email = COALESCE($6, support_email)
-       WHERE id = $7 AND is_active
+           support_email = COALESCE($6, support_email),
+           portal_cms = COALESCE($7::jsonb, portal_cms)
+       WHERE id = $8 AND is_active
        RETURNING id, name, slug, is_active AS "isActive", logo_url AS "logoUrl",
                  COALESCE(primary_color, '#2563EB') AS "primaryColor",
                  COALESCE(theme_preset, 'midnight') AS "themePreset",
-                 support_email AS "supportEmail"`,
-      [name ?? null, safeSlug, logoUrl ?? null, primaryColor ?? null, themePreset ?? null, supportEmail ?? null, targetOrgId]
+                 support_email AS "supportEmail",
+                 COALESCE(portal_cms, '{}'::jsonb) AS "portalCms"`,
+      [name ?? null, safeSlug, logoUrl ?? null, primaryColor ?? null, themePreset ?? null, supportEmail ?? null, portalCms ? JSON.stringify(portalCms) : null, targetOrgId]
     );
     if (!organization) {
       res.status(404).json({ success: false, error: 'Organization not found.' });

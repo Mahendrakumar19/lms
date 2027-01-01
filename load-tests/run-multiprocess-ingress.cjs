@@ -79,12 +79,19 @@ async function run() {
   let minimumFree = initialFree;
   let lowSamples = 0;
   let memoryGuardTripped = false;
+  let lastSample = Date.now();
+  let maximumSampleGapMs = 0;
+  let interrupted = false;
   const samples = setInterval(() => {
+    const now = Date.now();
+    maximumSampleGapMs = Math.max(maximumSampleGapMs, now - lastSample);
+    lastSample = now;
     const free = freemem();
     minimumFree = Math.min(minimumFree, free);
     lowSamples = free < 350 * 1024 * 1024 ? lowSamples + 1 : 0;
-    if (lowSamples < 3 || memoryGuardTripped) return;
-    memoryGuardTripped = true;
+    if (lowSamples < 3 && maximumSampleGapMs < 15000) return;
+    memoryGuardTripped ||= lowSamples >= 3;
+    interrupted ||= maximumSampleGapMs >= 15000;
     for (const child of children) child.kill();
   }, 1000);
   console.log(JSON.stringify({ generators, apiProcesses: targets.length, connectionsPerGenerator: connections, candidates: fixture.tokens.length, independent, openLoop, pipelineDepth, plan }));
@@ -120,7 +127,9 @@ async function run() {
     clearInterval(samples);
     for (const child of children) child.kill();
   }
-  if (!memoryGuardTripped && outcomes.some(outcome => outcome.code === 0)) await sleep(Math.max(0, plan.submit + 1000 - Date.now()));
+  if (!memoryGuardTripped && !interrupted && outcomes.some(outcome => outcome.code === 0)) {
+    await sleep(Math.max(0, plan.submit + 1000 - Date.now()));
+  }
   const audits = await Promise.all(targets.map(target => control(target, 'arrivals')));
   const arrivals = combineArrivals(audits);
   // The DB reconciliation counts the common schedule once; timing is local to each process.
@@ -137,12 +146,14 @@ async function run() {
     independentPreseededSaveAndSubmit: independent,
     submitOnly, openLoop, pipelineDepth,
     hardware: { cpu: cpus()[0].model.trim(), logicalCpus: cpus().length, ramBytes: totalmem(), initialFree, minimumFree },
-    generators, connectionsPerGenerator: connections, totalConnectionLimit: generators * connections, memoryGuardTripped,
+    generators, connectionsPerGenerator: connections, totalConnectionLimit: generators * connections,
+    memoryGuardTripped, interrupted, maximumSampleGapMs,
     arrivals, reconciliation, apiReconciliations, passedExamFlow, generatorsResults: outcomes,
   };
   writeFileSync(join(work, reportName), JSON.stringify(report, null, 2));
-  console.log(JSON.stringify({ arrivals, counts, passedExamFlow, minimumFree, memoryGuardTripped, shardExitCodes: outcomes.map(x => x.code) }));
-  if (memoryGuardTripped || outcomes.some(outcome => outcome.code !== 0) ||
+  console.log(JSON.stringify({ arrivals, counts, passedExamFlow, minimumFree, memoryGuardTripped, interrupted, maximumSampleGapMs,
+    shardExitCodes: outcomes.map(x => x.code) }));
+  if (memoryGuardTripped || interrupted || outcomes.some(outcome => outcome.code !== 0) ||
       (!independent && (!passedExamFlow || !arrivals.passedIngressWindow))) process.exitCode = 2;
 }
 run().catch(error => { console.error(error.message); process.exitCode = 1; });

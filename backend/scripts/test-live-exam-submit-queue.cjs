@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { EventEmitter } = require('node:events');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { LiveExamBusy, LiveExamQueue, withLiveExamAdmission } = require('../services/liveExamAdmission');
 
 test('submit queue admits FIFO and frees capacity when a waiting request disconnects', async () => {
@@ -96,4 +97,32 @@ test('a rate-limit identity check does not keep an expired JWT valid across cloc
   current += 1000;
   assert.throws(() => requiredAccessIdentity(req), { code: 'AUTH_TOKEN_EXPIRED' });
   assert.equal(verification.mock.callCount(), 2);
+});
+
+test('exam intake yields in bounded batches and preserves parsed submit arrival time', async () => {
+  const { createExamIntake, examSubmitReceivedAt } = require('../middleware/examIntake');
+  const admit = createExamIntake(2, 1);
+  const start = { method: 'POST', path: '/api/exams/modules/course/sessions/session/conduct' };
+  const submit = { method: 'POST', path: '/api/exams/live/attempt/submit' };
+  const disconnected = new EventEmitter();
+  const response = new EventEmitter();
+  const calls = [];
+  const context = new AsyncLocalStorage();
+  admit(start, disconnected, () => assert.fail('Disconnected request was dispatched'));
+  context.run('submit', () => admit(submit, response, () => calls.push(context.getStore())));
+  const receivedAt = examSubmitReceivedAt(submit);
+  const limited = new EventEmitter();
+  limited.setHeader = (key, value) => assert.deepEqual([key, value], ['Retry-After', '2']);
+  limited.status = status => { assert.equal(status, 503); return limited; };
+  limited.json = payload => assert.equal(payload.code, 'EXAM_INTAKE_BUSY');
+  admit(start, limited, () => assert.fail('Intake exceeded its pending limit'));
+  disconnected.emit('close');
+  context.run('start', () => admit(start, new EventEmitter(), () => calls.push(context.getStore())));
+  admit({ method: 'GET', path: '/api/exams/live/attempt' }, new EventEmitter(), () => calls.push('paper'));
+  assert.deepEqual(calls, ['paper']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['paper', 'submit']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['paper', 'submit', 'start']);
+  assert.equal(examSubmitReceivedAt(submit), receivedAt);
 });

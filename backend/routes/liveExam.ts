@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticate, AuthError, AuthRequest, requiredAccessIdentity, resolveAccessIdentity, sendAuthError } from '../middleware/auth';
 import { requireRole } from '../middleware/role';
+import { examSubmitReceivedAt } from '../middleware/examIntake';
 import { getLiveExam, LiveExamError, recordLivePresence, saveLiveExam, submitLiveExam } from '../services/liveExam';
 import { orgOf } from '../services/tenant';
 import { DatabaseCheckoutError, queryOne } from '../config/database';
@@ -33,7 +34,7 @@ async function verifyLiveClient(req: AuthRequest, id: string) {
 
 router.post('/:attemptId/submit', async (req: AuthRequest, res, next) => {
   // Queue delay must not turn a submission received before the deadline into a fallback.
-  const receivedAt = new Date();
+  const receivedAt = examSubmitReceivedAt(req);
   try {
     const identity = requiredAccessIdentity(req);
     const id = z.uuid().safeParse(req.params.attemptId);

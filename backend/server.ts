@@ -12,6 +12,7 @@ import { verifyEmailConnection } from './services/email';
 import { redis } from './config/redis';
 import { initializeSocket } from './socket';
 import { generalApiRateLimit, rateLimiters, skipHealthCheck } from './middleware/rateLimiter';
+import { createExamIntake } from './middleware/examIntake';
 
 // Route modules
 import authRouter from './routes/auth';
@@ -155,6 +156,7 @@ app.use('/uploads', express.static(uploadsDir, {
 // ============================================
 // GLOBAL RATE LIMITING
 // ============================================
+app.use(createExamIntake());
 // Apply general API rate limiting to all routes (skip health checks)
 app.use((req, res, next) => {
   if (skipHealthCheck(req)) return next();

@@ -655,6 +655,7 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 	ingress := make([]int64, 0, len(samples))
 	firstWaveIngress := make([]int64, 0)
 	firstWaveHeaders := make([]int64, 0)
+	firstWaveWriteToHeaders := make([]int64, 0)
 	headersToIngress := make([]int64, 0)
 	ingressToRoutes := make([]int64, 0)
 	finish := make([]int64, 0, len(samples))
@@ -707,6 +708,7 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 				firstWaveIngress = append(firstWaveIngress, row.Ingress)
 				if row.Headers >= 0 {
 					firstWaveHeaders = append(firstWaveHeaders, row.Headers)
+					firstWaveWriteToHeaders = append(firstWaveWriteToHeaders, row.Headers-row.Wire)
 					if row.Headers < 1000 {
 						firstWaveNodeHeaders++
 					}
@@ -731,6 +733,7 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 		"offeredWithin1s": offeredFirstSecond, "wroteWithin1s": wroteFirstSecond, "offeredMs": percentiles(offered),
 		"firstSecondWritesArrivedLate": firstWaveLate, "firstSecondWritesArrivalMs": percentiles(firstWaveIngress),
 		"firstSecondWritesNodeHeadersMs":   percentiles(firstWaveHeaders),
+		"firstSecondWritesToNodeHeadersMs": percentiles(firstWaveWriteToHeaders),
 		"firstSecondWritesHeadersInWindow": firstWaveNodeHeaders, "firstSecondWritesHeadersToIngressMs": percentiles(headersToIngress),
 		"firstSecondWritesIngressToRoutesMs": percentiles(ingressToRoutes),
 		"httpErrors":                         httpErrors, "transportErrors": transportErrors, "reusedConnectionFailures": reusedFailures, "writtenRequestFailures": writtenFailures, "startRetries": startRetries,

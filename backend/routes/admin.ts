@@ -53,6 +53,7 @@ router.get('/organizations/public/:slug', async (req: Request, res: Response) =>
     const org = await queryOne<any>(
       `SELECT id, name, slug, logo_url AS "logoUrl",
               COALESCE(primary_color, '#2563EB') AS "primaryColor",
+              COALESCE(theme_preset, 'midnight') AS "themePreset",
               support_email AS "supportEmail"
        FROM organizations
        WHERE LOWER(slug) = $1 AND is_active = true`,
@@ -213,7 +214,10 @@ router.get('/organization', async (req: AuthRequest, res: Response, next: NextFu
     await ensureOrgBrandingColumns();
     const organization = await queryOne(
       `SELECT id, name, slug, is_active AS "isActive",
-              logo_url AS "logoUrl", primary_color AS "primaryColor", support_email AS "supportEmail"
+              logo_url AS "logoUrl",
+              COALESCE(primary_color, '#2563EB') AS "primaryColor",
+              COALESCE(theme_preset, 'midnight') AS "themePreset",
+              support_email AS "supportEmail"
        FROM organizations WHERE id = $1 AND is_active`,
       [orgOf(req)]
     );
@@ -227,8 +231,10 @@ router.get('/organization', async (req: AuthRequest, res: Response, next: NextFu
 
 const organizationUpdate = z.object({
   name: organizationName.optional(),
+  slug: z.string().trim().toLowerCase().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(120).optional(),
   logoUrl: z.string().trim().max(500).optional().nullable(),
   primaryColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  themePreset: z.enum(['midnight', 'aurora', 'sunset']).optional(),
   supportEmail: z.string().trim().email().max(150).optional().nullable(),
 });
 
@@ -240,23 +246,37 @@ router.patch('/organization', async (req: AuthRequest, res: Response, next: Next
   }
   try {
     await ensureOrgBrandingColumns();
-    const { name, logoUrl, primaryColor, supportEmail } = parsed.data;
+    await execute(`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS theme_preset VARCHAR(32) DEFAULT 'midnight'`);
+    const { name, slug, logoUrl, primaryColor, themePreset, supportEmail } = parsed.data;
+    const targetOrgId = orgOf(req);
+    const safeSlug = targetOrgId === 'default-org' ? null : (slug ?? null);
     const organization = await queryOne(
       `UPDATE organizations
        SET name = COALESCE($1, name),
-           logo_url = COALESCE($2, logo_url),
-           primary_color = COALESCE($3, primary_color),
-           support_email = COALESCE($4, support_email)
-       WHERE id = $5 AND is_active
-       RETURNING id, name, slug, is_active AS "isActive", logo_url AS "logoUrl", primary_color AS "primaryColor", support_email AS "supportEmail"`,
-      [name ?? null, logoUrl ?? null, primaryColor ?? null, supportEmail ?? null, orgOf(req)]
+           slug = COALESCE($2, slug),
+           logo_url = COALESCE($3, logo_url),
+           primary_color = COALESCE($4, primary_color),
+           theme_preset = COALESCE($5, theme_preset),
+           support_email = COALESCE($6, support_email)
+       WHERE id = $7 AND is_active
+       RETURNING id, name, slug, is_active AS "isActive", logo_url AS "logoUrl",
+                 COALESCE(primary_color, '#2563EB') AS "primaryColor",
+                 COALESCE(theme_preset, 'midnight') AS "themePreset",
+                 support_email AS "supportEmail"`,
+      [name ?? null, safeSlug, logoUrl ?? null, primaryColor ?? null, themePreset ?? null, supportEmail ?? null, targetOrgId]
     );
     if (!organization) {
       res.status(404).json({ success: false, error: 'Organization not found.' });
       return;
     }
     res.json({ success: true, data: organization });
-  } catch (error) { next(error); }
+  } catch (error: any) {
+    if (error?.code === '23505') {
+      res.status(409).json({ success: false, error: 'That slug is already used by another organization.' });
+      return;
+    }
+    next(error);
+  }
 });
 
 router.get('/website/draft', requireSuperAdmin, async (_req: AuthRequest, res: Response) => {

@@ -67,7 +67,63 @@ async function ensureIntegrationsSchema(): Promise<void> {
     ADD COLUMN IF NOT EXISTS next_attempt_at timestamptz`);
   await execute(`CREATE INDEX IF NOT EXISTS idx_org_webhook_due ON org_webhook_deliveries(next_attempt_at)
     WHERE next_attempt_at IS NOT NULL`);
+
+  await execute(`
+    CREATE TABLE IF NOT EXISTS org_provider_secrets (
+      id VARCHAR(64) PRIMARY KEY,
+      organization_id VARCHAR(64) NOT NULL,
+      provider VARCHAR(40) NOT NULL,
+      config_encrypted TEXT NOT NULL,
+      is_active BOOLEAN NOT NULL DEFAULT true,
+      updated_by VARCHAR(64),
+      updated_at TIMESTAMP DEFAULT NOW(),
+      UNIQUE (organization_id, provider)
+    )
+  `);
   schemaReady = true;
+}
+
+const SUPPORTED_PROVIDERS = ['razorpay', 'brevo', 'storage', 'gemini'] as const;
+
+function getEncryptionKey(): Buffer {
+  const secret = process.env.JWT_ACCESS_SECRET || process.env.ADMIN_MASTER_KEY || 'ng-lms-fallback-dev-key';
+  return crypto.createHash('sha256').update(secret).digest();
+}
+
+function encryptConfig(obj: Record<string, string>): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(obj), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function decryptConfig(raw: string): Record<string, string> {
+  const [ivHex, tagHex, dataHex] = raw.split(':');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', getEncryptionKey(), Buffer.from(ivHex, 'hex'));
+  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+  const decrypted = Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]);
+  return JSON.parse(decrypted.toString('utf8'));
+}
+
+function maskValue(val: string): string {
+  if (!val) return '';
+  if (val.length <= 6) return '••••••';
+  return `${val.slice(0, 3)}••••${val.slice(-3)}`;
+}
+
+export async function getTenantProviderConfig(organizationId: string, provider: (typeof SUPPORTED_PROVIDERS)[number]): Promise<Record<string, string> | null> {
+  await ensureIntegrationsSchema();
+  const row = await queryOne<{ config_encrypted: string; is_active: boolean }>(
+    `SELECT config_encrypted, is_active FROM org_provider_secrets WHERE organization_id = $1 AND provider = $2`,
+    [organizationId, provider]
+  );
+  if (!row || !row.is_active) return null;
+  try {
+    return decryptConfig(row.config_encrypted);
+  } catch {
+    return null;
+  }
 }
 
 const AVAILABLE_SCOPES = [
@@ -515,6 +571,80 @@ router.get('/webhooks/:id/deliveries', async (req: AuthRequest, res: Response) =
       [id, orgOf(req)]
     );
     res.json({ success: true, data: rows });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ======================== TENANT BYOK PROVIDER SECRETS ========================
+router.get('/secrets', async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureIntegrationsSchema();
+    const rows = await query<{ provider: string; config_encrypted: string; is_active: boolean; updated_at: string }>(
+      `SELECT provider, config_encrypted, is_active, updated_at FROM org_provider_secrets WHERE organization_id = $1 ORDER BY provider ASC`,
+      [orgOf(req)]
+    );
+    const masked = rows.map((r) => {
+      let fields: Record<string, string> = {};
+      try {
+        const plain = decryptConfig(r.config_encrypted);
+        for (const [k, v] of Object.entries(plain)) {
+          fields[k] = maskValue(String(v || ''));
+        }
+      } catch {
+        fields = {};
+      }
+      return { provider: r.provider, isActive: r.is_active, updatedAt: r.updated_at, fields };
+    });
+    res.json({ success: true, data: masked });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.put('/secrets/:provider', async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureIntegrationsSchema();
+    const provider = Array.isArray(req.params.provider) ? req.params.provider[0] : req.params.provider;
+    if (!(SUPPORTED_PROVIDERS as readonly string[]).includes(provider)) {
+      res.status(400).json({ success: false, error: `Unsupported provider. Use: ${SUPPORTED_PROVIDERS.join(', ')}` });
+      return;
+    }
+    const schema = z.object({ config: z.record(z.string(), z.string()) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: 'config object with string values is required.' });
+      return;
+    }
+    const orgId = orgOf(req);
+    const existing = await getTenantProviderConfig(orgId, provider as (typeof SUPPORTED_PROVIDERS)[number]);
+    const merged: Record<string, string> = { ...(existing || {}) };
+    for (const [k, v] of Object.entries(parsed.data.config)) {
+      const trimmed = v.trim();
+      if (trimmed && !trimmed.includes('••••')) {
+        merged[k] = trimmed;
+      }
+    }
+    const encrypted = encryptConfig(merged);
+    await execute(
+      `INSERT INTO org_provider_secrets (id, organization_id, provider, config_encrypted, is_active, updated_by, updated_at)
+       VALUES ($1, $2, $3, $4, true, $5, NOW())
+       ON CONFLICT (organization_id, provider)
+       DO UPDATE SET config_encrypted = EXCLUDED.config_encrypted, is_active = true, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+      [uuidv4(), orgId, provider, encrypted, req.user!.userId]
+    );
+    res.json({ success: true, message: `${provider} credentials encrypted & saved for your organization.` });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.delete('/secrets/:provider', async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureIntegrationsSchema();
+    const provider = Array.isArray(req.params.provider) ? req.params.provider[0] : req.params.provider;
+    await execute('DELETE FROM org_provider_secrets WHERE organization_id = $1 AND provider = $2', [orgOf(req), provider]);
+    res.json({ success: true, message: `${provider} credentials removed.` });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

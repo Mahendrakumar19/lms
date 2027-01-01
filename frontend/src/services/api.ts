@@ -398,7 +398,7 @@ export const examBuilderApi = {
 
 export const organizationsApi = {
   getMyOrg: () => fetchWithAuth('/admin/organization'),
-  updateMyOrg: (data: { name?: string; logoUrl?: string | null; primaryColor?: string; supportEmail?: string | null }) =>
+  updateMyOrg: (data: { name?: string; slug?: string; logoUrl?: string | null; primaryColor?: string; themePreset?: 'midnight' | 'aurora' | 'sunset'; supportEmail?: string | null }) =>
     fetchWithAuth('/admin/organization', { method: 'PATCH', body: JSON.stringify(data) }),
   listAll: () => fetchWithAuth('/admin/organizations'),
   create: (data: { name: string; slug: string; adminName: string; adminEmail: string; adminPassword: string }) =>
@@ -432,6 +432,11 @@ export const integrationsApi = {
   getDeliveries: (id: string) =>
     fetchWithAuth(`/integrations/webhooks/${encodeURIComponent(id)}/deliveries`),
   getEmailUsage: () => fetchWithAuth('/admin/email-usage'),
+  listSecrets: () => fetchWithAuth('/integrations/secrets'),
+  saveSecret: (provider: 'razorpay' | 'brevo' | 'storage' | 'gemini', config: Record<string, string>) =>
+    fetchWithAuth(`/integrations/secrets/${provider}`, { method: 'PUT', body: JSON.stringify({ config }) }),
+  deleteSecret: (provider: 'razorpay' | 'brevo' | 'storage' | 'gemini') =>
+    fetchWithAuth(`/integrations/secrets/${provider}`, { method: 'DELETE' }),
 };
 
 export const uploadsApi = {

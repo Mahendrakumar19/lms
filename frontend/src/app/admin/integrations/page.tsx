@@ -5,7 +5,55 @@ import { Activity, Copy, HardDrive, Key, Mail, Plus, RefreshCw, Send, Trash2, We
 import { integrationsApi } from '@/services/api';
 import { Alert, Badge, Button, Input, Modal } from '@/components/ui/design-system';
 
-type Tab = 'status' | 'keys' | 'webhooks';
+type Tab = 'status' | 'keys' | 'webhooks' | 'secrets';
+
+const PROVIDER_SCHEMAS: {
+  id: 'razorpay' | 'brevo' | 'storage' | 'gemini';
+  label: string;
+  desc: string;
+  fields: { key: string; label: string; secret?: boolean; placeholder: string }[];
+}[] = [
+  {
+    id: 'razorpay',
+    label: 'Razorpay Payments',
+    desc: 'Receive course/exam fees directly into your organization bank account.',
+    fields: [
+      { key: 'keyId', label: 'Key ID', placeholder: 'rzp_live_...' },
+      { key: 'keySecret', label: 'Key Secret', secret: true, placeholder: '••••••••' },
+      { key: 'webhookSecret', label: 'Webhook Secret', secret: true, placeholder: 'whsec_...' },
+    ],
+  },
+  {
+    id: 'brevo',
+    label: 'Brevo Email (OTP & Alerts)',
+    desc: 'Send OTPs and notifications from your own verified sender email.',
+    fields: [
+      { key: 'apiKey', label: 'Brevo API Key', secret: true, placeholder: 'xkeysib-...' },
+      { key: 'senderEmail', label: 'Sender Email', placeholder: 'noreply@yourorg.com' },
+      { key: 'senderName', label: 'Sender Name', placeholder: 'Your Organization' },
+    ],
+  },
+  {
+    id: 'storage',
+    label: 'Cloud Storage (Backblaze B2 / S3)',
+    desc: 'Store your organization media, PDFs, and question images in your own bucket.',
+    fields: [
+      { key: 'bucket', label: 'Bucket Name', placeholder: 'my-org-media' },
+      { key: 'endpoint', label: 'S3 Endpoint', placeholder: 'https://s3.us-east-005.backblazeb2.com' },
+      { key: 'region', label: 'Region', placeholder: 'us-east-005' },
+      { key: 'accessKeyId', label: 'Access Key ID', placeholder: 'keyID' },
+      { key: 'secretAccessKey', label: 'Secret Access Key', secret: true, placeholder: '••••••••' },
+    ],
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini AI (Auto-Quiz)',
+    desc: 'Use your own Gemini API key for AI-generated MCQs from study notes.',
+    fields: [
+      { key: 'apiKey', label: 'Gemini API Key', secret: true, placeholder: 'AIza...' },
+    ],
+  },
+];
 
 export default function AdminIntegrationsPage() {
   const [tab, setTab] = useState<Tab>('status');
@@ -13,6 +61,8 @@ export default function AdminIntegrationsPage() {
   const [emailUsage, setEmailUsage] = useState<any>(null);
   const [apiKeys, setApiKeys] = useState<any[]>([]);
   const [webhooks, setWebhooks] = useState<any[]>([]);
+  const [secretDrafts, setSecretDrafts] = useState<Record<string, Record<string, string>>>({});
+  const [savedSecrets, setSavedSecrets] = useState<Record<string, Record<string, string>>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -47,6 +97,11 @@ export default function AdminIntegrationsPage() {
       setApiKeys(k.data || []);
       setWebhooks(w.data || []);
       void integrationsApi.getEmailUsage().then(res => setEmailUsage(res.data)).catch(() => setEmailUsage(null));
+      void integrationsApi.listSecrets().then(res => {
+        const map: Record<string, Record<string, string>> = {};
+        for (const item of res.data || []) map[item.provider] = item.fields || {};
+        setSavedSecrets(map);
+      }).catch(() => {});
     } catch (err: any) {
       setError(err?.message || 'Could not load integrations hub.');
     } finally {
@@ -134,6 +189,9 @@ export default function AdminIntegrationsPage() {
         </Button>
         <Button type="button" size="sm" variant={tab === 'webhooks' ? 'primary' : 'outline'} onClick={() => setTab('webhooks')}>
           <Webhook className="mr-1.5 size-4" /> Webhooks ({webhooks.length})
+        </Button>
+        <Button type="button" size="sm" variant={tab === 'secrets' ? 'primary' : 'outline'} onClick={() => setTab('secrets')}>
+          <Key className="mr-1.5 size-4" /> Tenant Secrets (BYOK)
         </Button>
       </div>
 
@@ -315,6 +373,62 @@ export default function AdminIntegrationsPage() {
             </table>
           </div>
         </section>
+      )}
+
+      {/* Tab 4: Tenant Secrets (BYOK) */}
+      {tab === 'secrets' && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {PROVIDER_SCHEMAS.map((p) => {
+            const existing = savedSecrets[p.id] || {};
+            const draft = secretDrafts[p.id] || {};
+            const hasSaved = Object.keys(existing).length > 0;
+            return (
+              <form
+                key={p.id}
+                className="admin-panel space-y-3 border p-4"
+                onSubmit={(e: FormEvent) => {
+                  e.preventDefault();
+                  void run(async () => {
+                    const res = await integrationsApi.saveSecret(p.id, draft);
+                    setNotice(res.message);
+                    setSecretDrafts(prev => ({ ...prev, [p.id]: {} }));
+                    await loadAll();
+                  });
+                }}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">{p.label}</h2>
+                    <p className="text-xs text-slate-500">{p.desc}</p>
+                  </div>
+                  <Badge variant={hasSaved ? 'success' : 'default'}>{hasSaved ? 'Configured' : 'Default'}</Badge>
+                </div>
+                <div className="space-y-2">
+                  {p.fields.map(f => (
+                    <Input
+                      key={f.key}
+                      label={f.label}
+                      type={f.secret ? 'password' : 'text'}
+                      placeholder={existing[f.key] ? `Saved: ${existing[f.key]}` : f.placeholder}
+                      value={draft[f.key] || ''}
+                      onChange={e => setSecretDrafts(prev => ({ ...prev, [p.id]: { ...(prev[p.id] || {}), [f.key]: e.target.value } }))}
+                    />
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <Button type="submit" variant="primary" size="sm" disabled={busy}>Save encrypted</Button>
+                  {hasSaved && (
+                    <Button type="button" variant="ghost" size="sm" className="text-red-600" disabled={busy} onClick={() => void run(async () => {
+                      const res = await integrationsApi.deleteSecret(p.id);
+                      setNotice(res.message);
+                      await loadAll();
+                    })}>Reset to platform default</Button>
+                  )}
+                </div>
+              </form>
+            );
+          })}
+        </div>
       )}
 
       {/* Create API Key Modal */}

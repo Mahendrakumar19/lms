@@ -16,7 +16,13 @@ const ACCENT_PRESETS = [
   { name: 'Amber', hex: '#D97706' },
 ];
 
-function broadcastBranding(patch: { name?: string; slug?: string; logoUrl?: string | null; primaryColor?: string }) {
+const THEME_OPTIONS = [
+  { value: 'midnight', label: 'Midnight Slate (Navy + Royal Blue)', defaultColor: '#2563EB', sidebar: '#131835', bg: '#f8fafc' },
+  { value: 'aurora', label: 'Aurora Emerald (Deep Teal + Emerald)', defaultColor: '#059669', sidebar: '#062c28', bg: '#f0fdf9' },
+  { value: 'sunset', label: 'Sunset Executive (Espresso + Orange)', defaultColor: '#EA580C', sidebar: '#271713', bg: '#fff7ed' },
+] as const;
+
+function broadcastBranding(patch: { name?: string; slug?: string; logoUrl?: string | null; primaryColor?: string; themePreset?: 'midnight' | 'aurora' | 'sunset' }) {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('org-branding-updated', { detail: patch }));
   }
@@ -38,7 +44,7 @@ type Org = {
 
 export default function AdminOrganizationsPage() {
   const [myOrg, setMyOrg] = useState<Org | null>(null);
-  const [branding, setBranding] = useState({ name: '', logoUrl: '', primaryColor: '#2563EB', supportEmail: '' });
+  const [branding, setBranding] = useState({ name: '', slug: '', logoUrl: '', primaryColor: '#2563EB', themePreset: 'midnight' as 'midnight' | 'aurora' | 'sunset', supportEmail: '' });
   const [orgs, setOrgs] = useState<Org[]>([]);
   const [isSuperAdminView, setIsSuperAdminView] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -63,8 +69,10 @@ export default function AdminOrganizationsPage() {
         setMyOrg(own.data);
         setBranding({
           name: own.data.name || '',
+          slug: own.data.slug || '',
           logoUrl: own.data.logoUrl || '',
           primaryColor: own.data.primaryColor || '#2563EB',
+          themePreset: own.data.themePreset || 'midnight',
           supportEmail: own.data.supportEmail || '',
         });
       }
@@ -95,8 +103,10 @@ export default function AdminOrganizationsPage() {
     try {
       const res = await organizationsApi.updateMyOrg({
         name: branding.name.trim(),
+        slug: myOrg?.id === 'default-org' ? undefined : (branding.slug.trim().toLowerCase() || undefined),
         logoUrl: branding.logoUrl.trim() || null,
         primaryColor: branding.primaryColor || '#2563EB',
+        themePreset: branding.themePreset,
         supportEmail: branding.supportEmail.trim() || null,
       });
       setMyOrg(res.data);
@@ -105,6 +115,7 @@ export default function AdminOrganizationsPage() {
         slug: res.data.slug,
         logoUrl: res.data.logoUrl,
         primaryColor: res.data.primaryColor,
+        themePreset: res.data.themePreset,
       });
       setNotice('Organization branding saved & applied live.');
       await loadAll();
@@ -235,6 +246,56 @@ export default function AdminOrganizationsPage() {
             placeholder="support@yourorg.com"
             value={branding.supportEmail}
             onChange={e => setBranding({ ...branding, supportEmail: e.target.value })}
+          />
+
+          <div className="space-y-2">
+            <label className="block text-sm font-medium text-slate-700">Dashboard design &amp; color scheme</label>
+            <select
+              value={branding.themePreset}
+              onChange={e => {
+                const themePreset = e.target.value as 'midnight' | 'aurora' | 'sunset';
+                const preset = THEME_OPTIONS.find(t => t.value === themePreset);
+                const primaryColor = preset?.defaultColor || branding.primaryColor;
+                setBranding({ ...branding, themePreset, primaryColor });
+                broadcastBranding({ themePreset, primaryColor });
+              }}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900"
+            >
+              {THEME_OPTIONS.map(t => (
+                <option key={t.value} value={t.value}>{t.label}</option>
+              ))}
+            </select>
+            <div className="flex gap-2 pt-1">
+              {THEME_OPTIONS.map(t => (
+                <button
+                  key={t.value}
+                  type="button"
+                  onClick={() => {
+                    setBranding({ ...branding, themePreset: t.value, primaryColor: t.defaultColor });
+                    broadcastBranding({ themePreset: t.value, primaryColor: t.defaultColor });
+                  }}
+                  className={`flex flex-1 items-center gap-1.5 rounded-lg border p-1.5 text-[11px] font-medium transition ${
+                    branding.themePreset === t.value ? 'border-slate-900 ring-1 ring-slate-900' : 'border-slate-200'
+                  }`}
+                >
+                  <span className="h-4 w-4 rounded" style={{ backgroundColor: t.sidebar }} />
+                  <span className="h-4 w-4 rounded" style={{ backgroundColor: t.defaultColor }} />
+                  <span className="truncate">{t.value}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <Input
+            label="Portal URL slug"
+            placeholder="orange-edu"
+            disabled={myOrg?.id === 'default-org'}
+            value={branding.slug}
+            onChange={e => {
+              const slug = e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '');
+              setBranding({ ...branding, slug });
+              if (slug) broadcastBranding({ slug });
+            }}
           />
 
           <div className="space-y-2">

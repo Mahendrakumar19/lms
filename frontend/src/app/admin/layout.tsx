@@ -111,11 +111,19 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const [jumpOpen, setJumpOpen] = useState(false);
   const [jumpSearch, setJumpSearch] = useState('');
   const isLoginPage = pathname === '/admin';
-  const [orgBrand, setOrgBrand] = useState<{ name: string; slug: string; logoUrl?: string | null; primaryColor?: string }>({
+  const [orgBrand, setOrgBrand] = useState<{ name: string; slug: string; logoUrl?: string | null; primaryColor?: string; themePreset?: 'midnight' | 'aurora' | 'sunset' }>({
     name: 'NG-LMS',
     slug: 'default-org',
     primaryColor: '#2563EB',
+    themePreset: 'midnight',
   });
+
+  const THEME_STYLES: Record<'midnight' | 'aurora' | 'sunset', { sidebarBg: string; sidebarBorder: string; pageBg: string }> = {
+    midnight: { sidebarBg: '#131835', sidebarBorder: '#1e1b4b', pageBg: '#f8fafc' },
+    aurora:   { sidebarBg: '#062c28', sidebarBorder: '#0f4c45', pageBg: '#f0fdf9' },
+    sunset:   { sidebarBg: '#271713', sidebarBorder: '#432018', pageBg: '#fff7ed' },
+  };
+  const activeTheme = THEME_STYLES[orgBrand.themePreset || 'midnight'] || THEME_STYLES.midnight;
 
   useEffect(() => {
     const applyColor = (hex?: string) => {
@@ -143,6 +151,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           slug: res.data.slug || 'default-org',
           logoUrl: res.data.logoUrl || null,
           primaryColor: res.data.primaryColor || '#2563EB',
+          themePreset: res.data.themePreset || 'midnight',
         });
         if (res.data.primaryColor) {
           document.documentElement.style.setProperty('--brand-primary', res.data.primaryColor);
@@ -226,7 +235,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const jumpResults = allNavItems.filter(item => item.label.toLowerCase().includes(jumpSearch.trim().toLowerCase()));
 
   return (
-    <div className="admin-typography min-h-screen bg-slate-50 flex">
+    <div className="admin-typography min-h-screen flex" style={{ backgroundColor: activeTheme.pageBg }}>
       {/* Mobile sidebar overlay */}
       {sidebarOpen && (
         <div
@@ -240,9 +249,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       <aside
         className={`fixed inset-y-0 left-0 z-50 ${
           sidebarCollapsed ? 'w-[72px]' : 'w-64'
-        } bg-[#131835] text-white border-r border-indigo-950 transform motion-safe:transition-[width,transform,translate] motion-safe:duration-200 ease-in-out flex flex-col ${
+        } text-white border-r transform motion-safe:transition-[width,transform,translate] motion-safe:duration-200 ease-in-out flex flex-col ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         } lg:translate-x-0`}
+        style={{ backgroundColor: activeTheme.sidebarBg, borderColor: activeTheme.sidebarBorder }}
         aria-label="Admin navigation"
       >
         {/* Brand Header */}

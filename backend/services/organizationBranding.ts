@@ -7,6 +7,7 @@ export async function ensureOrgBrandingColumns() {
   await execute(`ALTER TABLE organizations
     ADD COLUMN IF NOT EXISTS logo_url TEXT,
     ADD COLUMN IF NOT EXISTS primary_color VARCHAR(20) DEFAULT '#2563EB',
+    ADD COLUMN IF NOT EXISTS theme_preset VARCHAR(32) DEFAULT 'midnight',
     ADD COLUMN IF NOT EXISTS support_email VARCHAR(150),
     ADD COLUMN IF NOT EXISTS onboarding_pending BOOLEAN NOT NULL DEFAULT false`);
   ready = true;

@@ -1,18 +1,37 @@
 'use client';
 
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import AuthPanel from '@/components/layout/AuthPanel';
 import { Eye, EyeOff } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
-import { lmsApi } from '@/services/api';
+import { lmsApi, organizationsApi } from '@/services/api';
 import SiteHeader from '@/components/layout/SiteHeader';
 import SiteFooter from '@/components/layout/SiteFooter';
 
-export default function LoginPage() {
+function LoginPageInner() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const orgSlug = searchParams.get('org') || '';
   const setAuth = useAuthStore((s) => s.setAuth);
+  const [orgBrand, setOrgBrand] = useState<{ name: string; slug: string; logoUrl?: string | null; primaryColor: string } | null>(null);
+
+  useEffect(() => {
+    if (!orgSlug) return;
+    organizationsApi.getPublicBySlug(orgSlug)
+      .then((res) => {
+        if (res?.data?.organization) {
+          setOrgBrand({
+            name: res.data.organization.name,
+            slug: res.data.organization.slug,
+            logoUrl: res.data.organization.logoUrl,
+            primaryColor: res.data.organization.primaryColor || '#2563EB',
+          });
+        }
+      })
+      .catch(() => {});
+  }, [orgSlug]);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -54,6 +73,21 @@ export default function LoginPage() {
       <SiteHeader />
       <main className="grid flex-1 place-items-center px-4 py-10">
         <AuthPanel>
+          {orgBrand && (
+            <div className="mb-6 flex items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+              {orgBrand.logoUrl ? (
+                <img src={orgBrand.logoUrl} alt={orgBrand.name} className="size-7 rounded-lg object-cover" />
+              ) : (
+                <span className="size-7 rounded-lg text-xs font-black text-white flex items-center justify-center" style={{ backgroundColor: orgBrand.primaryColor }}>
+                  {orgBrand.name.slice(0, 2).toUpperCase()}
+                </span>
+              )}
+              <div className="text-left">
+                <p className="text-xs font-bold text-slate-900 leading-tight">{orgBrand.name}</p>
+                <p className="text-[10px] font-mono text-slate-500">/{orgBrand.slug}</p>
+              </div>
+            </div>
+          )}
           {error && (
             <div role="alert" className="mb-6 p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium">
               {error}
@@ -108,15 +142,20 @@ export default function LoginPage() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-3.5 px-4 rounded-xl font-bold text-white bg-blue-600 hover:bg-blue-700 focus:ring-4 focus:ring-blue-500/20 transition-all duration-200 disabled:opacity-50 shadow-sm text-sm cursor-pointer"
+              className="w-full py-3.5 px-4 rounded-xl font-bold text-white bg-blue-600 hover:opacity-90 focus:ring-4 focus:ring-blue-500/20 transition-all duration-200 disabled:opacity-50 shadow-sm text-sm cursor-pointer"
+              style={orgBrand ? { backgroundColor: orgBrand.primaryColor } : undefined}
             >
-              {loading ? 'Authenticating...' : 'Sign In to Portal'}
+              {loading ? 'Authenticating...' : orgBrand ? `Sign In to ${orgBrand.name}` : 'Sign In to Portal'}
             </button>
           </form>
 
           <div className="mt-8 pt-6 border-t border-slate-100 text-center text-sm text-slate-600">
             Don't have an account?{' '}
-            <Link href="/auth/register" className="font-bold text-blue-600 hover:text-blue-700 transition-colors">
+            <Link
+              href={orgBrand ? `/auth/register/individual?org=${encodeURIComponent(orgBrand.slug)}` : '/auth/register'}
+              className="font-bold text-blue-600 hover:opacity-80 transition-colors"
+              style={orgBrand ? { color: orgBrand.primaryColor } : undefined}
+            >
               Create an Account
             </Link>
           </div>
@@ -124,5 +163,13 @@ export default function LoginPage() {
       </main>
       <SiteFooter />
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center bg-[#eef0f8] text-slate-500 text-sm">Loading…</div>}>
+      <LoginPageInner />
+    </Suspense>
   );
 }

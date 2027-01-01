@@ -27,7 +27,7 @@ assert(Number.isInteger(pipelineDepth) && pipelineDepth >= 1 && pipelineDepth <=
 assert(pipelineDepth === 1 || (openLoop && generators * connections * pipelineDepth <= 8192));
 assert(!fullWave || (openLoop && pipelineDepth === 1 && targets.length === generators),
   'Full-wave load requires one generator per isolated API and no fixed pipeline depth.');
-assert(targets.length >= 1 && targets.length <= 6);
+assert(targets.length >= 1 && targets.length <= 4);
 assert.deepEqual(targets, Array.from({ length: targets.length }, (_, index) => `http://127.0.0.1:${55445 + index}`));
 assert(targets.length === 1 || generators === targets.length, 'Use one generator per isolated API process.');
 const independent = Array.isArray(fixture.attemptIds);

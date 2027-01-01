@@ -117,7 +117,7 @@ func main() {
 	if planFile != "" {
 		raw, err := os.ReadFile(planFile)
 		port, _ := strconv.Atoi(base.Port())
-		if err != nil || json.Unmarshal(raw, &plan) != nil || port < 55445 || port > 55450 ||
+		if err != nil || json.Unmarshal(raw, &plan) != nil || port < 55445 || port > 55448 ||
 			base.RawQuery != "" || base.Fragment != "" ||
 			plan.Start <= time.Now().UnixMilli() || plan.Open <= plan.Start || plan.Save <= plan.Open || plan.Submit <= plan.Save {
 			log.Fatal("multi-process load requires a fresh phase plan for the isolated distributed fixture")

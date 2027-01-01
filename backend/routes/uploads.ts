@@ -1,4 +1,4 @@
-import { Router, Response } from 'express';
+import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
@@ -7,6 +7,7 @@ import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { orgOf } from '../services/tenant';
+import { getTenantProviderConfig } from './integrations';
 
 const router = Router();
 
@@ -66,6 +67,44 @@ const upload = multer({
   }
 });
 
+async function resolveS3ForOrg(orgId: string): Promise<{ client: S3Client; bucket: string; isPrivate: boolean; publicUrl?: string; endpoint?: string } | null> {
+  const tenantCfg = await getTenantProviderConfig(orgId, 'storage').catch(() => null);
+  if (tenantCfg?.bucket && tenantCfg?.accessKeyId && tenantCfg?.secretAccessKey) {
+    return {
+      client: new S3Client({
+        region: tenantCfg.region || 'auto',
+        endpoint: tenantCfg.endpoint || undefined,
+        forcePathStyle: false,
+        credentials: {
+          accessKeyId: tenantCfg.accessKeyId,
+          secretAccessKey: tenantCfg.secretAccessKey,
+        },
+      }),
+      bucket: tenantCfg.bucket,
+      isPrivate: true,
+      endpoint: tenantCfg.endpoint,
+    };
+  }
+  if (s3Client && process.env.S3_BUCKET) {
+    return {
+      client: s3Client,
+      bucket: process.env.S3_BUCKET,
+      isPrivate: isS3Private,
+      publicUrl: process.env.S3_PUBLIC_URL,
+      endpoint: process.env.S3_ENDPOINT,
+    };
+  }
+  return null;
+}
+
+function getPublicBaseUrl(req: Request): string {
+  const configured = (process.env.BACKEND_URL || '').trim().replace(/\/$/, '');
+  if (configured) return configured;
+  const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol || 'https';
+  const host = req.get('host') || 'localhost:5000';
+  return `${proto}://${host}`;
+}
+
 // POST /api/uploads
 router.post('/', authenticate, upload.single('file'), async (req: AuthRequest, res: Response) => {
   if (!req.file) {
@@ -74,27 +113,31 @@ router.post('/', authenticate, upload.single('file'), async (req: AuthRequest, r
   }
 
   try {
-    if (s3Client && process.env.S3_BUCKET) {
+    const orgId = orgOf(req);
+    const resolved = await resolveS3ForOrg(orgId);
+    const baseUrl = getPublicBaseUrl(req);
+
+    if (resolved) {
       const ext = path.extname(req.file.originalname);
       const baseName = path.basename(req.file.originalname, ext).replace(/\s+/g, '_').replace(/[^a-zA-Z0-9._-]/g, '_');
-      const orgId = orgOf(req);
-      const key = `${orgId}/${baseName}_${uuidv4()}${ext}`;
+      const filenameOnly = `${baseName}_${uuidv4()}${ext}`;
+      const key = `${orgId}/${filenameOnly}`;
+      const bodyBuffer = req.file.buffer ?? fs.readFileSync(req.file.path);
 
-      await s3Client.send(
+      await resolved.client.send(
         new PutObjectCommand({
-          Bucket: process.env.S3_BUCKET,
+          Bucket: resolved.bucket,
           Key: key,
-          Body: req.file.buffer,
+          Body: bodyBuffer,
           ContentType: req.file.mimetype,
         })
       );
 
-      let fileUrl: string;
-      if (isS3Private) {
-        fileUrl = await createPresignedReadUrl(key, 3600);
-      } else {
-        const publicBase = (process.env.S3_PUBLIC_URL || `${process.env.S3_ENDPOINT || ''}/${process.env.S3_BUCKET}`).replace(/\/$/, '');
-        fileUrl = `${publicBase}/${key}`;
+      // Permanent short proxy URL that never expires (ideal for org logos & course thumbnails)
+      const permanentUrl = `${baseUrl}/api/uploads/public/${encodeURIComponent(orgId)}/${encodeURIComponent(filenameOnly)}`;
+      let fileUrl = permanentUrl;
+      if (!resolved.isPrivate && resolved.publicUrl) {
+        fileUrl = `${resolved.publicUrl.replace(/\/$/, '')}/${key}`;
       }
 
       res.json({
@@ -106,15 +149,14 @@ router.post('/', authenticate, upload.single('file'), async (req: AuthRequest, r
           size: req.file.size,
           mimetype: req.file.mimetype,
           url: fileUrl,
-          storage: isS3Private ? 's3-private' : 's3',
+          publicUrl: permanentUrl,
+          storage: resolved.isPrivate ? 's3-private' : 's3',
         }
       });
       return;
     }
 
-    const backendUrl = (process.env.BACKEND_URL || '').replace(/\/$/, '');
-    const fileUrl = `${backendUrl}/uploads/${req.file.filename}`;
-
+    const fileUrl = `${baseUrl}/uploads/${req.file.filename}`;
     res.json({
       success: true,
       data: {
@@ -123,11 +165,52 @@ router.post('/', authenticate, upload.single('file'), async (req: AuthRequest, r
         size: req.file.size,
         mimetype: req.file.mimetype,
         url: fileUrl,
+        publicUrl: fileUrl,
         storage: 'local',
       }
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message || 'Upload failed' });
+  }
+});
+
+// GET /api/uploads/public/:orgId/:filename
+// Permanent public streaming proxy for org logos & thumbnails stored in private B2/S3 (uses tenant BYOK or platform free tier)
+router.get('/public/:orgId/:filename', async (req: Request, res: Response) => {
+  try {
+    const orgId = Array.isArray(req.params.orgId) ? req.params.orgId[0] : req.params.orgId;
+    const filename = Array.isArray(req.params.filename) ? req.params.filename[0] : req.params.filename;
+    if (!orgId || !filename || filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
+      res.status(400).json({ success: false, error: 'Invalid file path' });
+      return;
+    }
+
+    const resolved = await resolveS3ForOrg(orgId);
+    if (resolved) {
+      const key = `${orgId}/${filename}`;
+      const obj = await resolved.client.send(new GetObjectCommand({ Bucket: resolved.bucket, Key: key }));
+      if (obj.ContentType) res.setHeader('Content-Type', obj.ContentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      const body: any = obj.Body;
+      if (body && typeof body.pipe === 'function') {
+        body.pipe(res);
+      } else if (body && typeof body.transformToByteArray === 'function') {
+        const bytes = await body.transformToByteArray();
+        res.send(Buffer.from(bytes));
+      } else {
+        res.status(404).end();
+      }
+      return;
+    }
+
+    const localPath = path.join(UPLOADS_DIR, filename);
+    if (fs.existsSync(localPath)) {
+      res.sendFile(localPath);
+      return;
+    }
+    res.status(404).json({ success: false, error: 'File not found' });
+  } catch (err: any) {
+    res.status(404).json({ success: false, error: 'File not found' });
   }
 });
 

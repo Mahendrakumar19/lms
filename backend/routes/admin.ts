@@ -244,7 +244,7 @@ const portalCmsSchema = z.object({
 const organizationUpdate = z.object({
   name: organizationName.optional(),
   slug: z.string().trim().toLowerCase().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(120).optional(),
-  logoUrl: z.string().trim().max(500).optional().nullable(),
+  logoUrl: z.string().trim().max(2000).optional().nullable(),
   primaryColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   themePreset: z.enum(['midnight', 'aurora', 'sunset']).optional(),
   supportEmail: z.string().trim().email().max(150).optional().nullable(),

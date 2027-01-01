@@ -350,7 +350,7 @@ export default function AdminOrganizationsPage() {
                   setError('');
                   try {
                     const res = await uploadsApi.uploadFile(file);
-                    const logoUrl = res.data.url;
+                    const logoUrl = res.data.publicUrl || res.data.url;
                     setBranding(prev => ({ ...prev, logoUrl }));
                     broadcastBranding({ logoUrl });
                     setNotice('Logo uploaded! Click "Save branding" to persist.');

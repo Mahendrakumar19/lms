@@ -42,7 +42,9 @@ const RegisterSchema = z.object({
   email:      z.string().email('Invalid email address'),
   mobile:     z.string().regex(/^[6-9]\d{9}$/, 'Invalid Indian mobile number'),
   password:   z.string().min(8, 'Password must be at least 8 characters'),
-  targetExam: z.string().optional()
+  targetExam: z.string().optional(),
+  joinCode:   z.string().trim().max(32).optional(),
+  orgSlug:    z.string().trim().toLowerCase().max(120).optional(),
 });
 
 const LoginSchema = z.object({
@@ -95,7 +97,7 @@ router.post('/register', authLimiter, requireControl('registration'), async (req
     return;
   }
 
-  const { fullName, email, mobile, password, targetExam } = parsed.data;
+  const { fullName, email, mobile, password, targetExam, joinCode, orgSlug } = parsed.data;
 
   try {
     const existing = await authDB.findUserByEmail(email);
@@ -110,6 +112,28 @@ router.post('/register', authLimiter, requireControl('registration'), async (req
       return;
     }
 
+    // Resolve target organization from joinCode (strict) or orgSlug (from /org/[slug] portal)
+    let resolvedOrgId = 'default-org';
+    if (joinCode && joinCode.trim()) {
+      const orgRes = await pool.query(
+        'SELECT id FROM organizations WHERE UPPER(join_code) = UPPER($1) AND is_active = true LIMIT 1',
+        [joinCode.trim()]
+      );
+      if (!orgRes.rows[0]) {
+        res.status(400).json({ success: false, error: 'Invalid organization join code.', code: 'INVALID_JOIN_CODE' });
+        return;
+      }
+      resolvedOrgId = orgRes.rows[0].id;
+    } else if (orgSlug && orgSlug.trim()) {
+      const orgRes = await pool.query(
+        'SELECT id FROM organizations WHERE LOWER(slug) = LOWER($1) AND is_active = true LIMIT 1',
+        [orgSlug.trim()]
+      );
+      if (orgRes.rows[0]) {
+        resolvedOrgId = orgRes.rows[0].id;
+      }
+    }
+
     const passwordHash = await bcrypt.hash(password, 12);
 
     const user = await authDB.createUser({
@@ -119,9 +143,14 @@ router.post('/register', authLimiter, requireControl('registration'), async (req
       passwordHash,
       role: 'student',
       targetExam: targetExam || '',
+      organizationId: resolvedOrgId,
       isEmailVerified: false,
       isActive: true
     });
+
+    if (resolvedOrgId !== 'default-org' && user?.id) {
+      await pool.query('UPDATE users SET organization_id = $1 WHERE id = $2', [resolvedOrgId, user.id]);
+    }
 
     const otp = generateOTP();
     const otpHash = await hashOTP(otp);
@@ -132,13 +161,14 @@ router.post('/register', authLimiter, requireControl('registration'), async (req
     } catch (mailErr: any) {
       console.warn('[OTP] Registration email delivery failed:', mailErr?.message || mailErr);
     }
-    void dispatchOrgWebhook('default-org', 'user.registered', { email, fullName, source: 'register' });
+    void dispatchOrgWebhook(resolvedOrgId, 'user.registered', { email, fullName, organizationId: resolvedOrgId, source: 'register' });
 
     const mappedUser = {
       id: user.id,
       fullName: user.fullName,
       email: user.email,
       role: user.role as 'student' | 'faculty' | 'admin',
+      organizationId: resolvedOrgId,
       isActive: user.isActive,
       isEmailVerified: false
     };

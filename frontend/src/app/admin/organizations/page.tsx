@@ -40,6 +40,7 @@ type Org = {
   userCount?: number;
   courseCount?: number;
   enrollmentCount?: number;
+  joinCode?: string | null;
 };
 
 export default function AdminOrganizationsPage() {
@@ -244,32 +245,69 @@ export default function AdminOrganizationsPage() {
       {error && <Alert variant="danger">{error}</Alert>}
       {notice && <Alert variant="success">{notice}</Alert>}
 
-      {/* Shareable Private Tenant Portal URL */}
+      {/* Shareable Private Tenant Portal URL + Org Join Code */}
       {myOrg && (
-        <section className="admin-panel flex flex-wrap items-center justify-between gap-3 border p-4" style={{ borderLeft: `4px solid ${branding.primaryColor || '#2563EB'}` }}>
-          <div className="min-w-0">
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Private Tenant Portal URL</p>
-            <p className="mt-0.5 truncate font-mono text-sm font-semibold text-slate-900">
-              {typeof window !== 'undefined' ? window.location.origin : ''}/org/{myOrg.slug}
-            </p>
+        <section className="admin-panel grid gap-4 border p-4 md:grid-cols-2" style={{ borderLeft: `4px solid ${branding.primaryColor || '#2563EB'}` }}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Private Tenant Portal URL</p>
+              <p className="mt-0.5 truncate font-mono text-sm font-semibold text-slate-900">
+                {typeof window !== 'undefined' ? window.location.origin : ''}/org/{myOrg.slug}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => {
+                const url = `${window.location.origin}/org/${myOrg.slug}`;
+                void navigator.clipboard.writeText(url);
+                setNotice('Tenant portal URL copied.');
+              }}>
+                <Copy className="mr-1.5 size-3.5" /> Copy URL
+              </Button>
+              <a
+                href={`/org/${encodeURIComponent(myOrg.slug)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
+                style={{ backgroundColor: branding.primaryColor || '#2563EB' }}
+              >
+                Open portal <ExternalLink className="ml-1.5 size-3.5" />
+              </a>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => {
-              const url = `${window.location.origin}/org/${myOrg.slug}`;
-              void navigator.clipboard.writeText(url);
-              setNotice('Tenant portal URL copied.');
-            }}>
-              <Copy className="mr-1.5 size-3.5" /> Copy URL
-            </Button>
-            <a
-              href={`/org/${encodeURIComponent(myOrg.slug)}`}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
-              style={{ backgroundColor: branding.primaryColor || '#2563EB' }}
-            >
-              Open portal <ExternalLink className="ml-1.5 size-3.5" />
-            </a>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-3 md:border-l md:border-t-0 md:pl-4 md:pt-0">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Organization Join Code (for Students)</p>
+              <p className="mt-0.5 font-mono text-lg font-extrabold tracking-wider text-slate-900">
+                {myOrg.joinCode || '—'}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              {myOrg.joinCode && (
+                <Button type="button" variant="outline" size="sm" onClick={() => {
+                  const invite = `${window.location.origin}/auth/register/individual?org=${encodeURIComponent(myOrg.slug)}&code=${encodeURIComponent(myOrg.joinCode!)}`;
+                  void navigator.clipboard.writeText(invite);
+                  setNotice('Invite signup link with join code copied!');
+                }}>
+                  <Copy className="mr-1.5 size-3.5" /> Copy invite
+                </Button>
+              )}
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={async () => {
+                setBusy(true);
+                setError('');
+                try {
+                  const res = await organizationsApi.rotateJoinCode();
+                  setMyOrg({ ...myOrg, joinCode: res.data.joinCode });
+                  setNotice(`New join code generated: ${res.data.joinCode}`);
+                } catch (err: any) {
+                  setError(err?.message || 'Failed to rotate join code.');
+                } finally {
+                  setBusy(false);
+                }
+              }}>
+                <RefreshCw className="mr-1.5 size-3.5" /> Rotate
+              </Button>
+            </div>
           </div>
         </section>
       )}

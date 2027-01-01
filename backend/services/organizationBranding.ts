@@ -10,6 +10,7 @@ export async function ensureOrgBrandingColumns() {
     ADD COLUMN IF NOT EXISTS theme_preset VARCHAR(32) DEFAULT 'midnight',
     ADD COLUMN IF NOT EXISTS support_email VARCHAR(150),
     ADD COLUMN IF NOT EXISTS portal_cms JSONB DEFAULT '{}'::jsonb,
+    ADD COLUMN IF NOT EXISTS join_code VARCHAR(32),
     ADD COLUMN IF NOT EXISTS onboarding_pending BOOLEAN NOT NULL DEFAULT false`);
   ready = true;
 }

@@ -213,21 +213,46 @@ router.patch('/organizations/:id/status', requireSuperAdmin, async (req: AuthReq
 router.get('/organization', async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     await ensureOrgBrandingColumns();
-    const organization = await queryOne(
+    const orgId = orgOf(req);
+    let organization = await queryOne<any>(
       `SELECT id, name, slug, is_active AS "isActive",
               logo_url AS "logoUrl",
               COALESCE(primary_color, '#2563EB') AS "primaryColor",
               COALESCE(theme_preset, 'midnight') AS "themePreset",
               support_email AS "supportEmail",
+              join_code AS "joinCode",
               COALESCE(portal_cms, '{}'::jsonb) AS "portalCms"
        FROM organizations WHERE id = $1 AND is_active`,
-      [orgOf(req)]
+      [orgId]
     );
     if (!organization) {
       res.status(404).json({ success: false, error: 'Organization not found.' });
       return;
     }
+    if (!organization.joinCode) {
+      const prefix = String(organization.slug || 'ORG').replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || 'ORG';
+      const generated = `${prefix}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      await execute('UPDATE organizations SET join_code = $1 WHERE id = $2', [generated, orgId]);
+      organization = { ...organization, joinCode: generated };
+    }
     res.json({ success: true, data: organization });
+  } catch (error) { next(error); }
+});
+
+// POST /api/admin/organization/rotate-join-code - Generate a new invite join code for this org
+router.post('/organization/rotate-join-code', async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    await ensureOrgBrandingColumns();
+    const orgId = orgOf(req);
+    const org = await queryOne<any>('SELECT slug FROM organizations WHERE id = $1 AND is_active', [orgId]);
+    if (!org) {
+      res.status(404).json({ success: false, error: 'Organization not found.' });
+      return;
+    }
+    const prefix = String(org.slug || 'ORG').replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || 'ORG';
+    const joinCode = `${prefix}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    await execute('UPDATE organizations SET join_code = $1 WHERE id = $2', [joinCode, orgId]);
+    res.json({ success: true, data: { joinCode } });
   } catch (error) { next(error); }
 });
 

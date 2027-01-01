@@ -60,6 +60,10 @@ export const lmsApi = {
   },
   getCourseDetail: (id: string) => fetchWithAuth(`/lms/courses/${id}`),
   getCourseSections: (id: string) => fetchWithAuth(`/lms/courses/${id}/sections`),
+  enrollWithCode: (courseId: string, accessCode: string) =>
+    fetchWithAuth(`/lms/courses/${encodeURIComponent(courseId)}/enroll-with-code`, { method: 'POST', body: JSON.stringify({ accessCode }) }),
+  setCourseAccessCode: (courseId: string, accessCode: string) =>
+    fetchWithAuth(`/lms/courses/${encodeURIComponent(courseId)}/access-code`, { method: 'PATCH', body: JSON.stringify({ accessCode }) }),
 
   // Exams
   getExamModules: () => fetchWithAuth('/exams/modules'),
@@ -425,6 +429,8 @@ export const organizationsApi = {
     fetchWithAuth('/admin/organizations', { method: 'POST', body: JSON.stringify(data) }),
   setStatus: (id: string, isActive: boolean) =>
     fetchWithAuth(`/admin/organizations/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
+  rotateJoinCode: () =>
+    fetchWithAuth('/admin/organization/rotate-join-code', { method: 'POST' }),
   getPublicBySlug: (slug: string) =>
     fetchWithAuth(`/admin/organizations/public/${encodeURIComponent(slug)}`),
 };

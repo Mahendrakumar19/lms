@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { authenticate, optionalAuth, AuthRequest } from '../middleware/auth';
 import { requireStudent, requireAdmin, requireSuperAdmin, requireFaculty } from '../middleware/role';
 import { lmsDB, admissionDB, systemDB } from '../dbPostgres';
-import { queryOne } from '../config/database';
+import { queryOne, execute } from '../config/database';
+import { v4 as uuidv4 } from 'uuid';
 import { coursePriceInPaise } from '../services/coursePricing';
 import certificatesRouter from './certificates';
 import studentExamRouter from './studentExam';
@@ -971,6 +972,64 @@ router.post('/student/admit-card/:id/download', authenticate, requireStudent, as
     const admitCardId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
     const result = await admissionDB.markAdmitCardDownloaded(admitCardId, req.user!.userId);
     res.json({ success: true, data: result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// PATCH /api/lms/courses/:courseId/access-code - Admin/instructor set or clear course enrollment access code
+router.patch('/courses/:courseId/access-code', authenticate, inOrg('course', 'params.courseId'), canManageCourse, async (req: AuthRequest, res: Response) => {
+  try {
+    await execute(`ALTER TABLE courses ADD COLUMN IF NOT EXISTS access_code VARCHAR(40)`);
+    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
+    const raw = typeof req.body?.accessCode === 'string' ? req.body.accessCode.trim().toUpperCase() : '';
+    const code = raw ? raw.slice(0, 40) : null;
+    await execute('UPDATE courses SET access_code = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3', [code, courseId, orgOf(req)]);
+    res.json({ success: true, data: { courseId, accessCode: code } });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/lms/courses/:courseId/enroll-with-code - Student enrolls into an org course using its access code
+router.post('/courses/:courseId/enroll-with-code', authenticate, inOrg('course', 'params.courseId'), async (req: AuthRequest, res: Response) => {
+  try {
+    await execute(`ALTER TABLE courses ADD COLUMN IF NOT EXISTS access_code VARCHAR(40)`);
+    const courseId = Array.isArray(req.params.courseId) ? req.params.courseId[0] : req.params.courseId;
+    const provided = typeof req.body?.accessCode === 'string' ? req.body.accessCode.trim().toUpperCase() : '';
+    if (!provided) {
+      res.status(400).json({ success: false, error: 'Access code is required.' });
+      return;
+    }
+    const orgId = orgOf(req);
+    const course = await queryOne<any>(
+      'SELECT id, title, access_code FROM courses WHERE id = $1 AND organization_id = $2',
+      [courseId, orgId]
+    );
+    if (!course) {
+      res.status(404).json({ success: false, error: 'Course not found in your organization.' });
+      return;
+    }
+    if (!course.access_code || String(course.access_code).toUpperCase() !== provided) {
+      res.status(403).json({ success: false, error: 'Invalid course access code.' });
+      return;
+    }
+    const existing = await queryOne<any>(
+      'SELECT id, status FROM enrollments WHERE user_id = $1 AND course_id = $2 AND organization_id = $3',
+      [req.user!.userId, courseId, orgId]
+    );
+    if (existing) {
+      await execute(`UPDATE enrollments SET status = 'ACTIVE', updated_at = NOW() WHERE id = $1`, [existing.id]);
+      res.json({ success: true, data: { enrollmentId: existing.id, courseId, status: 'ACTIVE', alreadyEnrolled: true } });
+      return;
+    }
+    const enrollmentId = uuidv4();
+    await execute(
+      `INSERT INTO enrollments (id, user_id, course_id, organization_id, status, enrolled_at, updated_at)
+       VALUES ($1, $2, $3, $4, 'ACTIVE', NOW(), NOW())`,
+      [enrollmentId, req.user!.userId, courseId, orgId]
+    );
+    res.status(201).json({ success: true, data: { enrollmentId, courseId, status: 'ACTIVE' } });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

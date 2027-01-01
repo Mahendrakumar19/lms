@@ -128,10 +128,10 @@ export default function TenantPortalPage() {
           </nav>
 
           <div className="flex items-center gap-2 flex-shrink-0">
-            <Link href="/auth/login" className="rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+            <Link href={`/auth/login?org=${encodeURIComponent(org.slug)}`} className="rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
               Sign in
             </Link>
-            <Link href="/auth/register" className="rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm" style={{ backgroundColor: accent }}>
+            <Link href={`/auth/register/individual?org=${encodeURIComponent(org.slug)}`} className="rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm" style={{ backgroundColor: accent }}>
               {cms.ctaText || 'Join now'}
             </Link>
           </div>
@@ -160,7 +160,7 @@ export default function TenantPortalPage() {
                 Explore Courses <ArrowRight className="size-4" />
               </a>
               <Link
-                href="/auth/login"
+                href={`/auth/login?org=${encodeURIComponent(org.slug)}`}
                 className="inline-flex items-center rounded-xl border border-white/35 bg-white/10 px-5 py-2.5 text-sm font-semibold backdrop-blur transition hover:bg-white/20"
                 style={{ color: '#FFFFFF' }}
               >
@@ -287,8 +287,8 @@ export default function TenantPortalPage() {
             <ul className="space-y-1.5 text-slate-600">
               <li><a href="#courses" className="hover:text-slate-900">Courses &amp; Exams</a></li>
               <li><Link href="/exams" className="hover:text-slate-900">Exam Portal</Link></li>
-              <li><Link href="/auth/login" className="hover:text-slate-900">Student Sign In</Link></li>
-              <li><Link href="/auth/register" className="hover:text-slate-900">Create Account</Link></li>
+              <li><Link href={`/auth/login?org=${encodeURIComponent(org.slug)}`} className="hover:text-slate-900">Student Sign In</Link></li>
+              <li><Link href={`/auth/register/individual?org=${encodeURIComponent(org.slug)}`} className="hover:text-slate-900">Create Account</Link></li>
             </ul>
           </div>
 

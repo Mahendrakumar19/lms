@@ -1,17 +1,20 @@
 'use client';
 
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { User, Mail, Phone, GraduationCap, Target } from 'lucide-react';
+import { User, Mail, Phone, GraduationCap, KeyRound } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { lmsApi } from '@/services/api';
 import SiteHeader from '@/components/layout/SiteHeader';
 import SiteFooter from '@/components/layout/SiteFooter';
 
-export default function IndividualSignUp() {
+function IndividualSignUpInner() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const setAuth = useAuthStore((s) => s.setAuth);
+  const orgSlugParam = searchParams.get('org') || '';
+  const codeParam = searchParams.get('code') || '';
 
   const [formData, setFormData] = useState({
     fullName: '',
@@ -19,6 +22,7 @@ export default function IndividualSignUp() {
     mobile: '',
     password: '',
     targetCourse: '',
+    joinCode: codeParam,
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,7 +33,12 @@ export default function IndividualSignUp() {
     setLoading(true);
 
     try {
-      const res = await lmsApi.register({ ...formData, userType: 'individual' });
+      const res = await lmsApi.register({
+        ...formData,
+        joinCode: formData.joinCode.trim() || undefined,
+        orgSlug: orgSlugParam || undefined,
+        userType: 'individual',
+      });
       if (res.success && res.data) {
         setAuth(res.data.user, res.data.accessToken);
         router.push(`/auth/verify-otp?email=${encodeURIComponent(formData.email)}`);
@@ -55,6 +64,11 @@ export default function IndividualSignUp() {
 
         {/* Form Card */}
         <div className="bg-white rounded-2xl shadow-xl border border-slate-200 p-8">
+          {(orgSlugParam || formData.joinCode) && (
+            <div className="mb-4 rounded-xl bg-blue-50 border border-blue-200 px-3.5 py-2.5 text-xs text-blue-800">
+              Joining organization: <strong className="font-mono">{orgSlugParam || 'via Join Code'}</strong>
+            </div>
+          )}
           {error && (
             <div className="mb-6 p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm">
               {error}
@@ -124,6 +138,20 @@ export default function IndividualSignUp() {
             </div>
 
             <div>
+              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1.5">
+                <KeyRound className="w-4 h-4" />
+                Organization Join Code <span className="font-normal text-slate-400">(optional)</span>
+              </label>
+              <input
+                type="text"
+                value={formData.joinCode}
+                onChange={(e) => setFormData({ ...formData, joinCode: e.target.value.toUpperCase() })}
+                placeholder="e.g. ORANGE-4K9M"
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm font-mono uppercase"
+              />
+            </div>
+
+            <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Password (min 8 characters)
               </label>
@@ -165,5 +193,13 @@ export default function IndividualSignUp() {
       </main>
       <SiteFooter />
     </div>
+  );
+}
+
+export default function IndividualSignUp() {
+  return (
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center text-slate-500 text-sm">Loading…</div>}>
+      <IndividualSignUpInner />
+    </Suspense>
   );
 }

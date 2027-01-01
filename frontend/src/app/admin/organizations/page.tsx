@@ -38,9 +38,17 @@ type Org = {
   primaryColor?: string | null;
   supportEmail?: string | null;
   userCount?: number;
+  studentCount?: number;
   courseCount?: number;
   enrollmentCount?: number;
   joinCode?: string | null;
+  subscriptionPlan?: string;
+  subscriptionStatus?: string;
+  subscriptionStartedAt?: string | null;
+  subscriptionEndsAt?: string | null;
+  maxStudents?: number;
+  maxCourses?: number;
+  allowedFeatures?: string[];
 };
 
 export default function AdminOrganizationsPage() {
@@ -309,6 +317,57 @@ export default function AdminOrganizationsPage() {
               </Button>
             </div>
           </div>
+        </section>
+      )}
+
+      {/* Current Org Subscription & Usage Card */}
+      {myOrg && (
+        <section className="admin-panel admin-panel-padded space-y-4 border">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Subscription &amp; Feature Access</p>
+              <h2 className="mt-0.5 text-lg font-bold capitalize text-slate-900">
+                {myOrg.subscriptionPlan || 'free'} Plan
+              </h2>
+            </div>
+            <Badge variant={myOrg.subscriptionStatus === 'active' || myOrg.subscriptionStatus === 'trial' ? 'success' : 'default'}>
+              {(myOrg.subscriptionStatus || 'active').toUpperCase()}
+            </Badge>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl bg-slate-50 p-3">
+              <p className="text-[11px] font-semibold uppercase text-slate-500">Started On</p>
+              <p className="mt-1 text-sm font-bold text-slate-900">
+                {myOrg.subscriptionStartedAt ? new Date(myOrg.subscriptionStartedAt).toLocaleDateString('en-IN', { dateStyle: 'medium' }) : '—'}
+              </p>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-3">
+              <p className="text-[11px] font-semibold uppercase text-slate-500">Valid Until</p>
+              <p className="mt-1 text-sm font-bold text-slate-900">
+                {myOrg.subscriptionEndsAt ? new Date(myOrg.subscriptionEndsAt).toLocaleDateString('en-IN', { dateStyle: 'medium' }) : 'No expiry (Active)'}
+              </p>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-3">
+              <p className="text-[11px] font-semibold uppercase text-slate-500">Students Usage</p>
+              <p className="mt-1 text-sm font-bold tabular-nums text-slate-900">
+                {myOrg.studentCount ?? myOrg.userCount ?? 0} / {myOrg.maxStudents ?? 100}
+              </p>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-3">
+              <p className="text-[11px] font-semibold uppercase text-slate-500">Courses Usage</p>
+              <p className="mt-1 text-sm font-bold tabular-nums text-slate-900">
+                {myOrg.courseCount ?? 0} / {myOrg.maxCourses ?? 10}
+              </p>
+            </div>
+          </div>
+          {Array.isArray(myOrg.allowedFeatures) && myOrg.allowedFeatures.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-xs font-medium text-slate-500">Enabled modules:</span>
+              {myOrg.allowedFeatures.map(f => (
+                <Badge key={f} variant="default">{f}</Badge>
+              ))}
+            </div>
+          )}
         </section>
       )}
 

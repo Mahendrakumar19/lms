@@ -1,11 +1,11 @@
 'use client';
 
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { User, Mail, Phone, GraduationCap, KeyRound } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
-import { lmsApi } from '@/services/api';
+import { lmsApi, organizationsApi } from '@/services/api';
 import SiteHeader from '@/components/layout/SiteHeader';
 import SiteFooter from '@/components/layout/SiteFooter';
 
@@ -15,6 +15,22 @@ function IndividualSignUpInner() {
   const setAuth = useAuthStore((s) => s.setAuth);
   const orgSlugParam = searchParams.get('org') || '';
   const codeParam = searchParams.get('code') || '';
+  const [orgBrand, setOrgBrand] = useState<{ name: string; logoUrl?: string | null; primaryColor: string } | null>(null);
+
+  useEffect(() => {
+    if (!orgSlugParam) return;
+    organizationsApi.getPublicBySlug(orgSlugParam)
+      .then((res) => {
+        if (res?.data?.organization) {
+          setOrgBrand({
+            name: res.data.organization.name,
+            logoUrl: res.data.organization.logoUrl,
+            primaryColor: res.data.organization.primaryColor || '#2563EB',
+          });
+        }
+      })
+      .catch(() => {});
+  }, [orgSlugParam]);
 
   const [formData, setFormData] = useState({
     fullName: '',
@@ -58,7 +74,21 @@ function IndividualSignUpInner() {
       <main className="flex-1 flex items-center justify-center px-4 py-12">
       <div className="w-full max-w-md">
         <div className="text-center mb-6">
-          <h1 className="font-heading text-3xl font-extrabold text-slate-900 mb-2">Create Your Account</h1>
+          {orgBrand && (
+            <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1.5 shadow-sm">
+              {orgBrand.logoUrl ? (
+                <img src={orgBrand.logoUrl} alt={orgBrand.name} className="size-6 rounded-md object-cover" />
+              ) : (
+                <span className="size-6 rounded-md text-[10px] font-black text-white flex items-center justify-center" style={{ backgroundColor: orgBrand.primaryColor }}>
+                  {orgBrand.name.slice(0, 2).toUpperCase()}
+                </span>
+              )}
+              <span className="text-xs font-bold text-slate-800">{orgBrand.name}</span>
+            </div>
+          )}
+          <h1 className="font-heading text-3xl font-extrabold text-slate-900 mb-2">
+            {orgBrand ? `Join ${orgBrand.name}` : 'Create Your Account'}
+          </h1>
           <p className="text-slate-600 text-sm">Join thousands of learners mastering their exams &amp; skills</p>
         </div>
 
@@ -170,7 +200,8 @@ function IndividualSignUpInner() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full mt-2 py-3.5 px-4 rounded-xl font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-all duration-200 disabled:opacity-50 shadow-lg shadow-blue-600/20 text-sm"
+              className="w-full mt-2 py-3.5 px-4 rounded-xl font-semibold text-white bg-blue-600 hover:opacity-90 transition-all duration-200 disabled:opacity-50 shadow-lg text-sm"
+              style={orgBrand ? { backgroundColor: orgBrand.primaryColor } : undefined}
             >
               {loading ? 'Creating Your Account...' : 'Get Started & Verify OTP'}
             </button>

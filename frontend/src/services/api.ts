@@ -429,6 +429,16 @@ export const organizationsApi = {
     fetchWithAuth('/admin/organizations', { method: 'POST', body: JSON.stringify(data) }),
   setStatus: (id: string, isActive: boolean) =>
     fetchWithAuth(`/admin/organizations/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
+  updateSubscription: (id: string, data: {
+    subscriptionPlan: 'free' | 'starter' | 'pro' | 'enterprise';
+    subscriptionStatus: 'active' | 'trial' | 'expired' | 'suspended';
+    subscriptionStartedAt?: string | null;
+    subscriptionEndsAt?: string | null;
+    maxStudents: number;
+    maxCourses: number;
+    allowedFeatures: string[];
+  }) =>
+    fetchWithAuth(`/admin/organizations/${encodeURIComponent(id)}/subscription`, { method: 'PATCH', body: JSON.stringify(data) }),
   rotateJoinCode: () =>
     fetchWithAuth('/admin/organization/rotate-join-code', { method: 'POST' }),
   getPublicBySlug: (slug: string) =>

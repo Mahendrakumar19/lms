@@ -61,7 +61,7 @@ const navGroups: NavGroup[] = [
     label: 'Users & Access',
     items: [
       { key: 'users', label: 'Users', href: '/admin/users', icon: <Users className="w-4 h-4" /> },
-      { key: 'plans', label: 'Plans & Access', href: '/admin/plans', icon: <ShieldCheck className="w-4 h-4" /> },
+      { key: 'plans', label: 'Plans & Access', href: '/admin/plans', platformOnly: true, icon: <ShieldCheck className="w-4 h-4" /> },
       { key: 'enrollments', label: 'Enrollments', href: '/admin/enrollments', icon: <GraduationCap className="w-4 h-4" /> },
     ],
   },

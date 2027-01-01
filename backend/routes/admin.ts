@@ -171,6 +171,13 @@ router.get('/organizations', requireSuperAdmin, async (_req: AuthRequest, res: R
     const rows = await query(
       `SELECT o.id, o.name, o.slug, o.is_active AS "isActive", o.onboarding_pending AS "pendingApproval",
               o.logo_url AS "logoUrl", o.primary_color AS "primaryColor", o.support_email AS "supportEmail",
+              COALESCE(o.subscription_plan, 'free') AS "subscriptionPlan",
+              COALESCE(o.subscription_status, 'active') AS "subscriptionStatus",
+              o.subscription_started_at AS "subscriptionStartedAt",
+              o.subscription_ends_at AS "subscriptionEndsAt",
+              COALESCE(o.max_students, 100) AS "maxStudents",
+              COALESCE(o.max_courses, 10) AS "maxCourses",
+              COALESCE(o.allowed_features, '["courses","exams","certificates","portal","uploads"]'::jsonb) AS "allowedFeatures",
               o.created_at AS "createdAt",
               (SELECT COUNT(*)::int FROM users u WHERE u.organization_id = o.id) AS "userCount",
               (SELECT COUNT(*)::int FROM courses c WHERE c.organization_id = o.id) AS "courseCount",
@@ -210,6 +217,64 @@ router.patch('/organizations/:id/status', requireSuperAdmin, async (req: AuthReq
   } catch (error) { next(error); }
 });
 
+// PATCH /api/admin/organizations/:id/subscription - Super-admin: update org plan, dates, limits & features
+const subscriptionUpdateSchema = z.object({
+  subscriptionPlan: z.enum(['free', 'starter', 'pro', 'enterprise']),
+  subscriptionStatus: z.enum(['active', 'trial', 'expired', 'suspended']),
+  subscriptionStartedAt: z.string().optional().nullable(),
+  subscriptionEndsAt: z.string().optional().nullable(),
+  maxStudents: z.number().int().min(1).max(1000000),
+  maxCourses: z.number().int().min(1).max(100000),
+  allowedFeatures: z.array(z.string()).max(20),
+});
+
+router.patch('/organizations/:id/subscription', requireSuperAdmin, async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    await ensureOrgBrandingColumns();
+    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const parsed = subscriptionUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: parsed.error.issues[0].message });
+      return;
+    }
+    const d = parsed.data;
+    const updated = await queryOne(
+      `UPDATE organizations
+       SET subscription_plan = $1,
+           subscription_status = $2,
+           subscription_started_at = COALESCE($3::timestamp, subscription_started_at),
+           subscription_ends_at = $4::timestamp,
+           max_students = $5,
+           max_courses = $6,
+           allowed_features = $7::jsonb
+       WHERE id = $8
+       RETURNING id, name, slug,
+                 subscription_plan AS "subscriptionPlan",
+                 subscription_status AS "subscriptionStatus",
+                 subscription_started_at AS "subscriptionStartedAt",
+                 subscription_ends_at AS "subscriptionEndsAt",
+                 max_students AS "maxStudents",
+                 max_courses AS "maxCourses",
+                 allowed_features AS "allowedFeatures"`,
+      [
+        d.subscriptionPlan,
+        d.subscriptionStatus,
+        d.subscriptionStartedAt || null,
+        d.subscriptionEndsAt || null,
+        d.maxStudents,
+        d.maxCourses,
+        JSON.stringify(d.allowedFeatures),
+        id,
+      ]
+    );
+    if (!updated) {
+      res.status(404).json({ success: false, error: 'Organization not found.' });
+      return;
+    }
+    res.json({ success: true, data: updated });
+  } catch (error) { next(error); }
+});
+
 router.get('/organization', async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     await ensureOrgBrandingColumns();
@@ -221,7 +286,16 @@ router.get('/organization', async (req: AuthRequest, res: Response, next: NextFu
               COALESCE(theme_preset, 'midnight') AS "themePreset",
               support_email AS "supportEmail",
               join_code AS "joinCode",
-              COALESCE(portal_cms, '{}'::jsonb) AS "portalCms"
+              COALESCE(subscription_plan, 'free') AS "subscriptionPlan",
+              COALESCE(subscription_status, 'active') AS "subscriptionStatus",
+              COALESCE(subscription_started_at, created_at) AS "subscriptionStartedAt",
+              subscription_ends_at AS "subscriptionEndsAt",
+              COALESCE(max_students, 100) AS "maxStudents",
+              COALESCE(max_courses, 10) AS "maxCourses",
+              COALESCE(allowed_features, '["courses","exams","certificates","portal","uploads"]'::jsonb) AS "allowedFeatures",
+              COALESCE(portal_cms, '{}'::jsonb) AS "portalCms",
+              (SELECT COUNT(*)::int FROM users u WHERE u.organization_id = organizations.id AND LOWER(u.role) = 'student') AS "studentCount",
+              (SELECT COUNT(*)::int FROM courses c WHERE c.organization_id = organizations.id) AS "courseCount"
        FROM organizations WHERE id = $1 AND is_active`,
       [orgId]
     );

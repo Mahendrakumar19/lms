@@ -3,10 +3,10 @@ const liveOperation = /^\/api\/exams\/live\/[0-9a-f-]{36}\/(answers|submit)$/i;
 
 function createArrivalAudit({ course, schedule, tokens }) {
   const startPath = `/api/exams/modules/${encodeURIComponent(course)}/sessions/${encodeURIComponent(schedule)}/conduct`;
-  const candidates = new Set(tokens);
+  const candidates = new Map(tokens.map((token, index) => [token, index]));
   let barriers;
   const windows = Object.fromEntries(phases.map(phase => [phase, {
-    seen: new Set(), early: 0, withinFirstSecond: 0, late: 0, duplicateRequests: 0,
+    seen: new Uint8Array(tokens.length), distinctArrivals: 0, early: 0, withinFirstSecond: 0, late: 0, duplicateRequests: 0,
   }]));
 
   return {
@@ -21,19 +21,21 @@ function createArrivalAudit({ course, schedule, tokens }) {
 
     record(method, path, authorization, at) {
       if (!barriers || typeof authorization !== 'string' || !authorization.startsWith('Bearer ')) return;
-      const route = liveOperation.exec(path)?.[1];
-      const phase = method === 'POST' && path === startPath ? 'start'
+      const start = method === 'POST' && path === startPath;
+      const route = start ? null : liveOperation.exec(path)?.[1];
+      const phase = start ? 'start'
         : method === 'PUT' && route === 'answers' ? 'save'
           : method === 'POST' && route === 'submit' ? 'submit' : null;
       if (!phase) return;
-      const token = authorization.slice(7);
-      if (!candidates.has(token)) return;
+      const index = candidates.get(authorization.slice(7));
+      if (index === undefined) return;
       const window = windows[phase];
-      if (window.seen.has(token)) {
+      if (window.seen[index]) {
         window.duplicateRequests++;
         return;
       }
-      window.seen.add(token);
+      window.seen[index] = 1;
+      window.distinctArrivals++;
       if (at < barriers[phase]) window.early++;
       else if (at < barriers[phase] + 1000) window.withinFirstSecond++;
       else window.late++;
@@ -44,7 +46,7 @@ function createArrivalAudit({ course, schedule, tokens }) {
       const finished = now >= barriers.submit + 1000;
       const results = Object.fromEntries(phases.map(phase => {
         const { seen, ...counts } = windows[phase];
-        return [phase, { barrier: barriers[phase], distinctArrivals: seen.size, missing: candidates.size - seen.size, ...counts }];
+        return [phase, { barrier: barriers[phase], missing: candidates.size - counts.distinctArrivals, ...counts }];
       }));
       return {
         status: finished ? 'complete' : 'collecting',

@@ -1,16 +1,21 @@
 import { AsyncResource } from 'node:async_hooks';
-import { raw, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
+import { finished } from 'node:stream';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
 const starts = /^\/api\/exams\/modules\/[^/]+\/sessions\/[^/]+\/conduct\/?$/i;
 const autosaves = /^\/api\/exams\/live\/[^/]+\/answers\/?$/i;
 const submits = /^\/api\/exams\/live\/[^/]+\/submit\/?$/i;
 const utf8Json = /^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?\s*$/i;
 const submitTimes = new WeakMap<Request, Date>();
+const phaseKey = Symbol('examPhase');
+type ExamPhase = 'start' | 'save' | 'submit';
+type ExamRequest = Request & { [phaseKey]?: ExamPhase | null };
 
-function examPhase(req: Request) {
+function classifyExamPhase(req: Request): ExamPhase | null {
   if (req.method === 'POST' && submits.test(req.path)) return 'submit';
   if (req.method === 'POST' && starts.test(req.path)) return 'start';
   if (req.method === 'PUT' && autosaves.test(req.path)) return 'save';
+  return null;
 }
 
 export class ExamBodyError extends Error {
@@ -20,14 +25,13 @@ export class ExamBodyError extends Error {
 
 /** Keep answer drafts as bytes until the request gets a database slot. */
 export function createExamBodyParser(json: RequestHandler, limit: number, byteBudget = 128 * 1024 * 1024): RequestHandler {
-  const read = raw({ type: () => true, limit, inflate: false });
   let pendingBytes = 0;
-  return (req, res, next) => {
+  return (req: ExamRequest, res, next) => {
     const length = Number(req.headers['content-length']);
-    const phase = examPhase(req);
+    const phase = req[phaseKey] = classifyExamPhase(req);
     if ((phase !== 'save' && phase !== 'submit') || !utf8Json.test(req.headers['content-type'] ?? '') ||
         (req.headers['content-encoding'] && req.headers['content-encoding'].toLowerCase() !== 'identity') ||
-        !Number.isSafeInteger(length) || length <= 0 || length > limit) {
+        req.headers['transfer-encoding'] || !Number.isSafeInteger(length) || length <= 0 || length > limit) {
       json(req, res, next);
       return;
     }
@@ -36,6 +40,7 @@ export function createExamBodyParser(json: RequestHandler, limit: number, byteBu
       res.status(503).json({ success: false, code: 'EXAM_INTAKE_BUSY', error: 'Exam service is busy. Please retry.' });
       return;
     }
+    if (res.destroyed) return;
     pendingBytes += length;
     function release() {
       pendingBytes -= length;
@@ -44,7 +49,31 @@ export function createExamBodyParser(json: RequestHandler, limit: number, byteBu
     }
     res.once('close', release);
     res.once('finish', release);
-    read(req, res, next);
+    // Copy directly into the reserved buffer instead of retaining chunks and
+    // allocating another buffer to concatenate them at end of stream.
+    let bytes: Buffer | undefined = Buffer.allocUnsafe(length);
+    let received = 0;
+    const collect = (chunk: Buffer) => {
+      if (bytes && Buffer.isBuffer(chunk) && received + chunk.length <= length) {
+        chunk.copy(bytes, received);
+        received += chunk.length;
+      } else {
+        bytes = undefined;
+      }
+    };
+    finished(req, { readable: true, writable: false }, error => {
+      req.off('data', collect);
+      const body = bytes;
+      bytes = undefined;
+      if (res.destroyed) return;
+      if (error || !body || received !== length) {
+        next(new ExamBodyError());
+        return;
+      }
+      req.body = body;
+      next();
+    });
+    req.on('data', collect);
   };
 }
 
@@ -86,8 +115,8 @@ export function createExamIntake(waitingLimit = 8192, batchSize = 48, inFlightLi
     scheduleDrain();
   }
 
-  return (req: Request, res: Response, next: NextFunction) => {
-    const phase = examPhase(req);
+  return (req: ExamRequest, res: Response, next: NextFunction) => {
+    const phase = req[phaseKey] === undefined ? classifyExamPhase(req) : req[phaseKey];
     if (!phase) return next();
     if (res.destroyed) return;
     if (waiting.size >= waitingLimit) {

@@ -23,7 +23,7 @@ if (!Number.isInteger(poolLimit) || poolLimit < 1 || poolLimit > 56) throw new E
 const apiCount = Number(process.argv[5] ?? 1);
 const apiIndex = typeof process.send === 'function' ? Number(process.env.EXAM_STAGE_REPLICA || 0) : 0;
 const isReplica = apiIndex > 0;
-if (!Number.isInteger(apiCount) || apiCount < 1 || apiCount > 4 || (apiCount > 1 && (!distributedPilot || poolLimit < apiCount)) ||
+if (!Number.isInteger(apiCount) || apiCount < 1 || apiCount > 6 || (apiCount > 1 && (!distributedPilot || poolLimit < apiCount)) ||
     !Number.isInteger(apiIndex) || apiIndex < 0 || apiIndex >= apiCount) {
   throw new Error('Multiple isolated APIs require a distributed fixture and at least one database connection per API.');
 }

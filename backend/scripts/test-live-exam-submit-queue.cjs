@@ -160,7 +160,7 @@ test('exam body buffering limits pending bytes and releases capacity after a res
   const hold = new Promise(resolve => { release = resolve; });
   app.put(route, async (req, res, next) => {
     try {
-      assert.ok(Buffer.isBuffer(req.body));
+      assert.equal(Buffer.isBuffer(req.body), req.headers['transfer-encoding'] === undefined);
       if (req.headers['x-hold']) { markReady(); await hold; }
       res.json(decodeExamBody(req));
     } catch (error) { next(error); }
@@ -181,6 +181,22 @@ test('exam body buffering limits pending bytes and releases capacity after a res
   release();
   assert.deepEqual(await (await first).json(), { revision: 1 });
   assert.deepEqual(await (await call('{"revision":3}')).json(), { revision: 3 });
+  const split = (contentLength) => new Promise((resolve, reject) => {
+    const request = require('node:http').request(url + route, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', ...contentLength },
+    }, response => {
+      let text = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => { text += chunk; });
+      response.on('end', () => resolve({ status: response.statusCode, text }));
+      response.on('error', reject);
+    });
+    request.on('error', reject);
+    request.write('{"revision":');
+    setTimeout(() => request.end('4}'), 10);
+  });
+  assert.deepEqual(await split({ 'Content-Length': '14' }), { status: 200, text: '{"revision":4}' });
+  assert.deepEqual(await split({}), { status: 200, text: '{"revision":4}' });
   assert.equal((await call('"not an object"')).status, 400);
   assert.deepEqual(await (await call('{"other":true}', {}, '/other', 'POST')).json(), { other: true });
 });

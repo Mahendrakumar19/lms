@@ -9,7 +9,7 @@ param(
   [string]$RedisExe = 'C:/Program Files/Redis/redis-server.exe',
   [ValidateRange(1, 2048)][int]$Connections = 256,
   [ValidateRange(1, 56)][int]$DatabaseConnections = 24,
-  [ValidateRange(1, 4)][int]$ApiProcesses = 1,
+  [ValidateRange(1, 6)][int]$ApiProcesses = 1,
   [switch]$CompiledApi,
   [ValidateRange(0, 1024)][int]$ApiHeapMiB = 0,
   [ValidateRange(8, 32)][int]$ApiSemiSpaceMiB = 24,

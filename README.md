@@ -9,6 +9,7 @@ Built to combine the best of **Coursera** (structured courses & certificates), *
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-twelvelms.vercel.app-0F172A?style=for-the-badge&logo=vercel)](https://twelvelms.vercel.app)
 [![Backend](https://img.shields.io/badge/API-lms--lk4g.onrender.com-2563EB?style=for-the-badge&logo=render)](https://lms-lk4g.onrender.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=for-the-badge)](LICENSE)
+[![Self-Host Free](https://img.shields.io/badge/Self--Host-Docker%20Compose-2496ED?style=for-the-badge&logo=docker)](SELF_HOSTING.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-6366F1?style=for-the-badge)](CONTRIBUTING.md)
 
 ![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js)
@@ -68,6 +69,21 @@ flowchart LR
 - **Backend:** Node.js, Express, TypeScript, Socket.IO, Zod, Prisma ORM
 - **Data & Infra:** PostgreSQL, Redis (Upstash TLS supported), Backblaze B2 (S3-compatible private storage), Brevo REST API
 - **Code Execution:** Local isolated Node `vm` sandbox for JavaScript; pluggable Judge0 CE / Piston support for multi-language evaluation
+
+---
+
+## Free Forever Self-Hosting (1-Command VPS Deploy)
+
+Run your own private, unlimited Twelve LMS on any VPS (`2 vCPU / 2–4 GB RAM`) for free under the MIT License:
+
+```bash
+git clone https://github.com/Mahendrakumar19/lms.git
+cd lms
+cp .env.example .env   # set POSTGRES_PASSWORD, JWT_SECRET, JWT_REFRESH_SECRET
+docker compose up -d --build
+```
+
+See the complete guide in [SELF_HOSTING.md](SELF_HOSTING.md) (HTTPS with Caddy, backups, updates, and optional multi-language code runner setup).
 
 ---
 

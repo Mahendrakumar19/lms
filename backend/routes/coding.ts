@@ -602,8 +602,9 @@ router.get('/problems', optionalAuth, async (req: AuthRequest, res: Response) =>
     const category = typeof req.query.category === 'string' ? req.query.category.trim().toLowerCase() : '';
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
-    const clauses = ['is_published = true'];
-    const params: any[] = [];
+    const orgId = orgOf(req);
+    const clauses = ['is_published = true', `(organization_id = $1 OR organization_id = 'default-org')`];
+    const params: any[] = [orgId];
     if (difficulty) {
       params.push(difficulty);
       clauses.push(`LOWER(difficulty) = $${params.length}`);
@@ -618,7 +619,7 @@ router.get('/problems', optionalAuth, async (req: AuthRequest, res: Response) =>
     }
 
     const rows = await query(
-      `SELECT id, slug, title, difficulty, category,
+      `SELECT id, slug, title, difficulty, category, organization_id AS "organizationId",
               COALESCE(time_complexity, 'O(n)') AS "timeComplexity",
               COALESCE(space_complexity, 'O(1)') AS "spaceComplexity",
               time_limit_ms AS "timeLimitMs", memory_limit_mb AS "memoryLimitMb", created_at AS "createdAt"
@@ -634,8 +635,8 @@ router.get('/problems', optionalAuth, async (req: AuthRequest, res: Response) =>
         `SELECT DISTINCT p.slug
          FROM coding_submissions s
          JOIN coding_problems p ON p.id = s.problem_id
-         WHERE s.user_id = $1 AND s.verdict = 'ACCEPTED'`,
-        [req.user.userId]
+         WHERE s.user_id = $1 AND s.organization_id = $2 AND s.verdict = 'ACCEPTED'`,
+        [req.user.userId, orgId]
       ).catch(() => [] as { slug: string }[]);
       solvedSlugs = solvedRows.map((r) => r.slug);
     }
@@ -646,24 +647,12 @@ router.get('/problems', optionalAuth, async (req: AuthRequest, res: Response) =>
   }
 });
 
-// GET /api/coding/languages - Supported languages & runner availability
-router.get('/languages', optionalAuth, async (_req: Request, res: Response) => {
-  const externalMode = getExternalRunnerMode();
-  const data = SUPPORTED_LANGUAGES.map((lang) => ({
-    id: lang.id,
-    label: lang.label,
-    available: lang.id === 'javascript' || externalMode !== 'none',
-    runner: lang.id === 'javascript' ? 'local-sandbox' : externalMode === 'none' ? 'unconfigured' : externalMode,
-    defaultTemplate: lang.defaultTemplate,
-  }));
-  res.json({ success: true, externalRunner: externalMode, data });
-});
-
 // GET /api/coding/problems/:slug
 router.get('/problems/:slug', optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
     await ensureCodingSchema();
     const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
+    const orgId = orgOf(req);
     const row = await queryOne<any>(
       `SELECT id, slug, title, difficulty, category, statement, constraints,
               starter_code AS "starterCode", examples, test_cases AS "testCases",
@@ -673,8 +662,8 @@ router.get('/problems/:slug', optionalAuth, async (req: AuthRequest, res: Respon
               video_url AS "videoUrl",
               time_limit_ms AS "timeLimitMs", memory_limit_mb AS "memoryLimitMb"
        FROM coding_problems
-       WHERE slug = $1 AND is_published = true`,
-      [slug]
+       WHERE slug = $1 AND is_published = true AND (organization_id = $2 OR organization_id = 'default-org')`,
+      [slug, orgId]
     );
     if (!row) {
       res.status(404).json({ success: false, error: 'Problem not found.' });
@@ -741,7 +730,13 @@ router.post('/run', authenticate, async (req: AuthRequest, res: Response) => {
       return;
     }
     const { slug, language, code, mode } = parsed.data;
-    const problem = await queryOne<any>('SELECT id, test_cases, time_limit_ms FROM coding_problems WHERE slug = $1', [slug]);
+    const orgId = orgOf(req);
+    const problem = await queryOne<any>(
+      `SELECT id, test_cases, time_limit_ms
+       FROM coding_problems
+       WHERE slug = $1 AND (organization_id = $2 OR organization_id = 'default-org')`,
+      [slug, orgId]
+    );
     if (!problem) {
       res.status(404).json({ success: false, error: 'Problem not found.' });
       return;
@@ -798,10 +793,10 @@ router.get('/submissions/me', authenticate, async (req: AuthRequest, res: Respon
               s.passed_count AS "passedCount", s.total_count AS "totalCount", s.runtime_ms AS "runtimeMs", s.created_at AS "createdAt"
        FROM coding_submissions s
        JOIN coding_problems p ON p.id = s.problem_id
-       WHERE s.user_id = $1
+       WHERE s.user_id = $1 AND s.organization_id = $2
        ORDER BY s.created_at DESC
        LIMIT 30`,
-      [req.user!.userId]
+      [req.user!.userId, orgOf(req)]
     );
     res.json({ success: true, data: rows });
   } catch (err: any) {
@@ -810,7 +805,7 @@ router.get('/submissions/me', authenticate, async (req: AuthRequest, res: Respon
 });
 
 // GET /api/coding/leaderboard
-router.get('/leaderboard', optionalAuth, async (_req: Request, res: Response) => {
+router.get('/leaderboard', optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
     await ensureCodingSchema();
     const rows = await query(
@@ -819,9 +814,11 @@ router.get('/leaderboard', optionalAuth, async (_req: Request, res: Response) =>
               COUNT(*)::int AS "submissions"
        FROM coding_submissions s
        JOIN users u ON u.id = s.user_id
+       WHERE s.organization_id = $1
        GROUP BY u.id, u.full_name
        ORDER BY solved DESC, submissions ASC
-       LIMIT 20`
+       LIMIT 20`,
+      [orgOf(req)]
     );
     res.json({ success: true, data: rows });
   } catch (err: any) {
@@ -829,14 +826,16 @@ router.get('/leaderboard', optionalAuth, async (_req: Request, res: Response) =>
   }
 });
 
-// DELETE /api/coding/problems/:id (Admin)
+// DELETE /api/coding/problems/:id (Admin - strictly tenant-scoped)
 router.delete('/problems/:id', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
     await ensureCodingSchema();
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    const result = await execute('DELETE FROM coding_problems WHERE id = $1', [id]);
+    const result = req.user?.isSuperAdmin
+      ? await execute('DELETE FROM coding_problems WHERE id = $1', [id])
+      : await execute('DELETE FROM coding_problems WHERE id = $1 AND organization_id = $2', [id, orgOf(req)]);
     if (!result.rowCount) {
-      res.status(404).json({ success: false, error: 'Problem not found.' });
+      res.status(404).json({ success: false, error: 'Problem not found or not owned by your organization.' });
       return;
     }
     res.json({ success: true, message: 'Problem deleted.' });
@@ -846,14 +845,15 @@ router.delete('/problems/:id', authenticate, requireAdmin, async (req: AuthReque
 });
 
 // GET /api/coding/contests
-router.get('/contests', optionalAuth, async (_req: Request, res: Response) => {
+router.get('/contests', optionalAuth, async (req: AuthRequest, res: Response) => {
   try {
     await ensureCodingSchema();
     const rows = await query<any>(
       `SELECT id, title, slug, description, start_at AS "startAt", end_at AS "endAt", problem_slugs AS "problemSlugs", is_published AS "isPublished"
        FROM coding_contests
-       WHERE is_published = true
-       ORDER BY start_at DESC`
+       WHERE is_published = true AND (organization_id = $1 OR organization_id = 'default-org')
+       ORDER BY start_at DESC`,
+      [orgOf(req)]
     );
     const now = Date.now();
     const enriched = rows.map((c) => {
@@ -910,8 +910,8 @@ router.get('/meta/me', authenticate, async (req: AuthRequest, res: Response) => 
       `SELECT p.slug, m.is_bookmarked AS "isBookmarked", m.notes, m.updated_at AS "updatedAt"
        FROM coding_user_meta m
        JOIN coding_problems p ON p.id = m.problem_id
-       WHERE m.user_id = $1`,
-      [req.user!.userId]
+       WHERE m.user_id = $1 AND (p.organization_id = $2 OR p.organization_id = 'default-org')`,
+      [req.user!.userId, orgOf(req)]
     );
     res.json({ success: true, data: rows });
   } catch (err: any) {
@@ -924,7 +924,10 @@ router.put('/meta/:slug', authenticate, async (req: AuthRequest, res: Response) 
   try {
     await ensureCodingSchema();
     const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
-    const problem = await queryOne<{ id: string }>('SELECT id FROM coding_problems WHERE slug = $1', [slug]);
+    const problem = await queryOne<{ id: string }>(
+      `SELECT id FROM coding_problems WHERE slug = $1 AND (organization_id = $2 OR organization_id = 'default-org')`,
+      [slug, orgOf(req)]
+    );
     if (!problem) {
       res.status(404).json({ success: false, error: 'Problem not found.' });
       return;

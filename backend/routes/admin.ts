@@ -7,7 +7,7 @@ import bcrypt from 'bcryptjs';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { requireAdmin, requireSuperAdmin } from '../middleware/role';
 import { systemDB, examSecurityDB, lmsDB, authDB } from '../dbPostgres';
-import { orgOf, loadCourseInOrg, loadUserInOrg, loadManagedUser, ownerOf, inOrg } from '../services/tenant';
+import { orgOf, loadCourseInOrg, loadUserInOrg, loadManagedUser, ownerOf, inOrg, checkOrgActive, checkOrgQuota } from '../services/tenant';
 import { withTransaction, queryOne, query, execute } from '../config/database';
 import { controlEnabled, systemControls } from '../middleware/systemControls';
 import { draftCmsKey, normalizeWebsiteCms, publishedCmsKey, websiteCmsSchema } from '../services/websiteCms';
@@ -1760,6 +1760,20 @@ router.post('/users', async (req: AuthRequest, res: Response) => {
     if (!parsed.success) {
       res.status(400).json({ success: false, error: 'Invalid request', details: parsed.error.flatten() });
       return;
+    }
+
+    const targetOrg = orgOf(req);
+    const orgCheck = await checkOrgActive(targetOrg);
+    if (orgCheck && !req.user?.isSuperAdmin) {
+      res.status(orgCheck.status).json(orgCheck.body);
+      return;
+    }
+    if (parsed.data.role === 'student') {
+      const studentQuota = await checkOrgQuota(targetOrg, 'students');
+      if (studentQuota) {
+        res.status(studentQuota.status).json(studentQuota.body);
+        return;
+      }
     }
 
     const existing = await authDB.findUserByEmail(parsed.data.email);

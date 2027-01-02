@@ -19,7 +19,7 @@ import { dispatchOrgWebhook } from './integrations';
 import { authDB } from '../dbPostgres';
 import { pool, queryOne } from '../config/database';
 import { requireAdmin } from '../middleware/role';
-import { orgOf, loadManagedUser } from '../services/tenant';
+import { orgOf, loadManagedUser, checkOrgActive, checkOrgQuota } from '../services/tenant';
 
 const router = Router();
 
@@ -134,6 +134,18 @@ router.post('/register', authLimiter, requireControl('registration'), async (req
       }
     }
 
+    const orgInactive = await checkOrgActive(resolvedOrgId);
+    if (orgInactive) {
+      res.status(orgInactive.status).json(orgInactive.body);
+      return;
+    }
+
+    const studentQuota = await checkOrgQuota(resolvedOrgId, 'students');
+    if (studentQuota) {
+      res.status(studentQuota.status).json(studentQuota.body);
+      return;
+    }
+
     const passwordHash = await bcrypt.hash(password, 12);
 
     const user = await authDB.createUser({
@@ -222,13 +234,12 @@ router.post('/login', authLimiter, async (req: Request, res: Response) => {
       return;
     }
 
-    const organization = await queryOne<{ active: boolean }>(
-      'SELECT is_active AS active FROM organizations WHERE id = $1',
-      [user.organizationId || 'default-org']
-    );
-    if (!organization?.active) {
-      res.status(403).json({ success: false, error: 'Your organization is awaiting approval or has been suspended.', code: 'TENANT_INACTIVE' });
-      return;
+    if (!user.isSuperAdmin && user.role !== 'super_admin') {
+      const orgCheck = await checkOrgActive(user.organizationId || 'default-org');
+      if (orgCheck) {
+        res.status(orgCheck.status).json(orgCheck.body);
+        return;
+      }
     }
 
     await authDB.updateLastLogin(user.id);

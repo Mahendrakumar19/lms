@@ -230,3 +230,87 @@ export async function enrolledOrStaff(req: AuthRequest, res: Response, next: Nex
     res.status(500).json({ success: false, error: err.message });
   }
 }
+
+// ============================================
+// PLAN QUOTAS & SUBSCRIPTION STATUS ENFORCEMENT
+// ============================================
+
+export async function checkOrgActive(organizationId: string): Promise<TenantFailure | null> {
+  if (!organizationId || organizationId === DEFAULT_ORG) return null;
+  const org = await queryOne<{
+    isActive: boolean;
+    subscriptionStatus: string | null;
+    subscriptionEndsAt: string | null;
+  }>(
+    `SELECT is_active AS "isActive",
+            COALESCE(subscription_status, 'active') AS "subscriptionStatus",
+            subscription_ends_at AS "subscriptionEndsAt"
+     FROM organizations
+     WHERE id = $1
+     LIMIT 1`,
+    [organizationId]
+  );
+  if (!org) {
+    return fail(403, 'Organization not found.', 'TENANT_INACTIVE');
+  }
+  if (!org.isActive) {
+    return fail(403, 'Your organization is awaiting approval or has been suspended.', 'TENANT_INACTIVE');
+  }
+  const status = String(org.subscriptionStatus || 'active').toLowerCase();
+  if (status === 'suspended') {
+    return fail(403, 'Your organization subscription is suspended. Please contact platform support.', 'TENANT_SUSPENDED');
+  }
+  if (status === 'expired') {
+    return fail(403, 'Your organization subscription has expired. Please renew your plan to continue.', 'TENANT_EXPIRED');
+  }
+  if (org.subscriptionEndsAt && new Date(org.subscriptionEndsAt).getTime() < Date.now()) {
+    return fail(403, 'Your organization subscription period has ended. Please renew your plan to continue.', 'TENANT_EXPIRED');
+  }
+  return null;
+}
+
+export async function checkOrgQuota(
+  organizationId: string,
+  resource: 'students' | 'courses'
+): Promise<TenantFailure | null> {
+  if (!organizationId || organizationId === DEFAULT_ORG) return null;
+  const org = await queryOne<{ maxStudents: number; maxCourses: number; subscriptionPlan: string }>(
+    `SELECT COALESCE(max_students, 100)::int AS "maxStudents",
+            COALESCE(max_courses, 10)::int AS "maxCourses",
+            COALESCE(subscription_plan, 'free') AS "subscriptionPlan"
+     FROM organizations
+     WHERE id = $1
+     LIMIT 1`,
+    [organizationId]
+  );
+  if (!org) return fail(403, 'Organization not found.', 'TENANT_INACTIVE');
+
+  if (resource === 'students') {
+    const countRow = await queryOne<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM users WHERE organization_id = $1 AND role = 'student'`,
+      [organizationId]
+    );
+    const current = Number(countRow?.cnt || 0);
+    if (org.maxStudents > 0 && current >= org.maxStudents) {
+      return fail(
+        403,
+        `Student limit reached (${current}/${org.maxStudents}) on the ${org.subscriptionPlan} plan. Please upgrade to add more students.`,
+        'QUOTA_STUDENTS_EXCEEDED'
+      );
+    }
+  } else {
+    const countRow = await queryOne<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM courses WHERE organization_id = $1`,
+      [organizationId]
+    );
+    const current = Number(countRow?.cnt || 0);
+    if (org.maxCourses > 0 && current >= org.maxCourses) {
+      return fail(
+        403,
+        `Course limit reached (${current}/${org.maxCourses}) on the ${org.subscriptionPlan} plan. Please upgrade to create more courses.`,
+        'QUOTA_COURSES_EXCEEDED'
+      );
+    }
+  }
+  return null;
+}

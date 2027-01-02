@@ -12,6 +12,8 @@ import { isLiveQuiz } from '../services/liveExam';
 import {
   orgOf, isStaff, belongsToOrg, crossOrg, loadCourseInOrg, loadUserInOrg,
   ownerOf, inOrg, canManageCourse, enrolledOrStaff,
+  checkOrgActive,
+  checkOrgQuota,
 } from '../services/tenant';
 
 const router = Router();
@@ -58,9 +60,20 @@ router.get('/courses', optionalAuth, async (req: AuthRequest, res: Response) => 
 // POST /api/lms/courses - Admin: create a course
 router.post('/courses', authenticate, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
+    const targetOrg = req.user?.organizationId || 'default-org';
+    const orgCheck = await checkOrgActive(targetOrg);
+    if (orgCheck) {
+      res.status(orgCheck.status).json(orgCheck.body);
+      return;
+    }
+    const courseQuota = await checkOrgQuota(targetOrg, 'courses');
+    if (courseQuota) {
+      res.status(courseQuota.status).json(courseQuota.body);
+      return;
+    }
     const course = await lmsDB.createCourse({
       ...req.body,
-      organizationId: req.user?.organizationId || 'default-org',
+      organizationId: targetOrg,
     });
     res.status(201).json({ success: true, data: course });
   } catch (err: any) {

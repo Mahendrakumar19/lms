@@ -16,6 +16,7 @@ param(
   [ValidateRange(1, 64)][int]$TimingSampleEvery = 16,
   [switch]$IntakeDiagnostic,
   [switch]$CompareIntakeWindow,
+  [switch]$TraceSocketReceive,
   [switch]$DistributedPilot,
   [switch]$PreseedDistributedAttempts
 )
@@ -36,6 +37,7 @@ Push-Location $root
 try {
   if (@($SebHttps, $BrowserPilot, $DistributedPilot).Where({ $_ }).Count -gt 1) { throw 'Choose one pilot mode.' }
   if ($PreseedDistributedAttempts -and !$DistributedPilot) { throw 'Attempt seeding requires a distributed fixture.' }
+  if ($TraceSocketReceive -and !$DistributedPilot) { throw 'Socket receive tracing requires a distributed fixture.' }
   if ($ApiProcesses -gt 1 -and (!$DistributedPilot -or $Candidates -lt $ApiProcesses -or $DatabaseConnections -lt $ApiProcesses)) {
     throw 'Multiple APIs require a distributed fixture, one candidate and one database connection per API.'
   }
@@ -97,6 +99,7 @@ distinguished_name = subject
   $apiArgs += "$TimingSampleEvery"
   if ($IntakeDiagnostic) { $apiArgs += 'intake-diagnostic' }
   if ($CompareIntakeWindow) { $apiArgs += 'window-diagnostic' }
+  if ($TraceSocketReceive) { $apiArgs += 'trace-socket-receive' }
   $api = Start-Process (Get-Command node).Source -ArgumentList $apiArgs -WorkingDirectory "$root/backend" -WindowStyle Hidden -PassThru -RedirectStandardOutput "$stage/readiness-api.log" -RedirectStandardError "$stage/readiness-api-error.log"
   $fixture = if ($SebHttps) { "$stage/seb-pilot-fixture.json" } elseif ($BrowserPilot) { "$stage/browser-pilot-fixture.json" }
     elseif ($DistributedPilot) { "$stage/distributed-pilot-fixture.json" } else { "$stage/fixture.json" }

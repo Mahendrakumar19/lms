@@ -38,6 +38,21 @@ func TestPackedWavePreservesEachRequestAndReleasesSourceBuffers(t *testing.T) {
 	}
 }
 
+func TestSocketReceiveTimingDoesNotChangeFirstSecondArrival(t *testing.T) {
+	traced := emptySample()
+	traced.Status, traced.Wire, traced.SocketReceive, traced.Headers, traced.Ingress = 200, 100, 990, 1001, 1002
+	untraced := emptySample()
+	untraced.Status, untraced.Wire, untraced.Headers, untraced.Ingress = 200, 200, 700, 700
+	report := summarize("start", []sample{traced, untraced}, time.Second)
+	if report["arrivedWithin1s"] != 1 || report["socketReceiveSamples"] != 1 {
+		t.Fatalf("unexpected arrival or trace counts: %v", report)
+	}
+	if report["firstSecondWritesToSocketReceiveMs"].(map[string]int64)["p95"] != 890 ||
+		report["socketReceiveToNodeHeadersMs"].(map[string]int64)["p95"] != 11 {
+		t.Fatalf("wrong timing split: %v", report)
+	}
+}
+
 func TestPipelineSendsMultipleRequestsBeforeReceivingFirstResponse(t *testing.T) {
 	client, server := net.Pipe()
 	defer server.Close()

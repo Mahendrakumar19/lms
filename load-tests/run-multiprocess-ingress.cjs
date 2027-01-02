@@ -1,5 +1,6 @@
 // Start a fresh -DistributedPilot stage and build local-burst.go to
-// .local-exam-staging/local-multi-burst.exe before running this coordinator.
+// .local-exam-staging/local-multi-burst.exe (Windows) or
+// .local-exam-staging/local-multi-burst-linux (Linux) before running this coordinator.
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { readFileSync, writeFileSync } = require('node:fs');
@@ -14,7 +15,7 @@ assert.equal(fixture.base, base);
 assert(fixture.tokens.length > 0 && fixture.tokens.length <= 30000);
 assert.equal(new Set(fixture.tokens).size, fixture.tokens.length);
 assert(Date.now() - Date.parse(fixture.seededAt) < 5 * 60 * 1000, 'Use a fresh fixture');
-const executable = join(work, 'local-multi-burst.exe');
+const executable = join(work, process.platform === 'win32' ? 'local-multi-burst.exe' : 'local-multi-burst-linux');
 const generators = Number(process.env.NG_LMS_MULTI_GENERATORS || 2);
 const connections = Number(process.env.NG_LMS_MULTI_CONNECTIONS || 1024);
 const openLoop = process.env.EXAM_LOCAL_OPEN_LOOP !== '0';
@@ -166,10 +167,10 @@ async function run() {
   const hostCpuAtIntake = Object.fromEntries(Object.entries(plan).map(([phase, release]) => [phase,
     hostCpu.filter(sample => sample.at >= release && sample.from < release + 5000)]));
   const report = {
-    mode: 'Independent generator processes on one Windows PC; loopback staging only',
+    mode: 'Independent generator processes on one PC; loopback staging only',
     independentPreseededSaveAndSubmit: independent,
     submitOnly, startOnly, openLoop, pipelineDepth, fullWave,
-    hardware: { cpu: cpus()[0].model.trim(), logicalCpus: cpus().length, ramBytes: totalmem(), initialFree, minimumFree },
+    hardware: { platform: process.platform, cpu: cpus()[0].model.trim(), logicalCpus: cpus().length, ramBytes: totalmem(), initialFree, minimumFree },
     generators, connectionsPerGenerator: connections, totalConnectionLimit: generators * connections,
     memoryGuardTripped, interrupted, maximumSampleGapMs, hostCpuAtIntake,
     arrivals, reconciliation, apiReconciliations, passedExamFlow, passedStartFlow, generatorsResults: outcomes,

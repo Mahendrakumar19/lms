@@ -50,6 +50,7 @@ type sample struct {
 	Offered               int64
 	Wire, Ingress, Finish int64
 	Headers, Routes       int64
+	SocketReceive         int64
 	TransportError        string
 	ReusedConnection      bool
 	FailedRequestWritten  bool
@@ -636,7 +637,7 @@ func prepareCandidate(base string, candidate *candidate, row *sample, build oper
 }
 
 func emptySample() sample {
-	return sample{Offered: -1, Wire: -1, Ingress: -1, Finish: -1, Headers: -1, Routes: -1}
+	return sample{Offered: -1, Wire: -1, Ingress: -1, Finish: -1, Headers: -1, Routes: -1, SocketReceive: -1}
 }
 
 func sendCandidate(client *http.Client, req *http.Request, candidate *candidate, row *sample, validate validator, released time.Time, retryStart bool) {
@@ -687,8 +688,9 @@ func finishCandidate(response *http.Response, candidate *candidate, row *sample,
 	defer response.Body.Close()
 	row.Status = response.StatusCode
 	for name, destination := range map[string]*int64{
-		"X-Stage-Headers-Ms": &row.Headers,
-		"X-Stage-Ingress-Ms": &row.Ingress, "X-Stage-Routes-Ms": &row.Routes,
+		"X-Stage-Headers-Ms":        &row.Headers,
+		"X-Stage-Socket-Receive-Ms": &row.SocketReceive,
+		"X-Stage-Ingress-Ms":        &row.Ingress, "X-Stage-Routes-Ms": &row.Routes,
 	} {
 		if serverTime, err := strconv.ParseInt(response.Header.Get(name), 10, 64); err == nil {
 			*destination = serverTime - released.UnixMilli()
@@ -742,6 +744,8 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 	firstWaveIngress := make([]int64, 0)
 	firstWaveHeaders := make([]int64, 0)
 	firstWaveWriteToHeaders := make([]int64, 0)
+	firstWaveWriteToReceive := make([]int64, 0)
+	receiveToHeaders := make([]int64, 0)
 	firstHeadersBySocket := make([]int64, 0)
 	lastHeadersBySocket := make([]int64, 0)
 	headersToIngress := make([]int64, 0)
@@ -797,6 +801,10 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 				if row.Headers >= 0 {
 					firstWaveHeaders = append(firstWaveHeaders, row.Headers)
 					firstWaveWriteToHeaders = append(firstWaveWriteToHeaders, row.Headers-row.Wire)
+					if row.SocketReceive >= 0 && row.SocketReceive <= row.Headers {
+						firstWaveWriteToReceive = append(firstWaveWriteToReceive, row.SocketReceive-row.Wire)
+						receiveToHeaders = append(receiveToHeaders, row.Headers-row.SocketReceive)
+					}
 					if row.PipelineFirst {
 						firstHeadersBySocket = append(firstHeadersBySocket, row.Headers)
 					}
@@ -826,9 +834,11 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 	return map[string]any{"operation": name, "codes": counts, "arrivedWithin1s": inFirstSecond, "wallMs": duration.Milliseconds(),
 		"offeredWithin1s": offeredFirstSecond, "wroteWithin1s": wroteFirstSecond, "offeredMs": percentiles(offered),
 		"firstSecondWritesArrivedLate": firstWaveLate, "firstSecondWritesArrivalMs": percentiles(firstWaveIngress),
-		"firstSecondWritesNodeHeadersMs":   percentiles(firstWaveHeaders),
-		"firstSecondWritesToNodeHeadersMs": percentiles(firstWaveWriteToHeaders),
-		"pipelineFirstRequestHeadersMs":    percentiles(firstHeadersBySocket), "pipelineLastRequestHeadersMs": percentiles(lastHeadersBySocket),
+		"firstSecondWritesNodeHeadersMs":     percentiles(firstWaveHeaders),
+		"firstSecondWritesToNodeHeadersMs":   percentiles(firstWaveWriteToHeaders),
+		"firstSecondWritesToSocketReceiveMs": percentiles(firstWaveWriteToReceive),
+		"socketReceiveToNodeHeadersMs":       percentiles(receiveToHeaders), "socketReceiveSamples": len(receiveToHeaders),
+		"pipelineFirstRequestHeadersMs": percentiles(firstHeadersBySocket), "pipelineLastRequestHeadersMs": percentiles(lastHeadersBySocket),
 		"firstSecondWritesHeadersInWindow": firstWaveNodeHeaders, "firstSecondWritesHeadersToIngressMs": percentiles(headersToIngress),
 		"firstSecondWritesIngressToRoutesMs": percentiles(ingressToRoutes),
 		"httpErrors":                         httpErrors, "transportErrors": transportErrors, "reusedConnectionFailures": reusedFailures, "writtenRequestFailures": writtenFailures, "startRetries": startRetries,

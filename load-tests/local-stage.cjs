@@ -31,6 +31,7 @@ const processPoolLimit = Math.floor(poolLimit / apiCount) + Number(apiIndex < po
 const apiTargets = Array.from({ length: apiCount }, (_, index) => `http://127.0.0.1:${55445 + index}`);
 const intakeDiagnostic = process.argv[8] === 'intake-diagnostic';
 const compareIntakeWindow = process.argv[8] === 'window-diagnostic';
+const traceSocketReceive = distributedPilot && process.argv.slice(8).includes('trace-socket-receive');
 const timingSampleEvery = intakeDiagnostic ? (apiIndex % 2 ? 16 : 1) : Number(process.argv[7] ?? 16);
 if (!Number.isInteger(timingSampleEvery) || timingSampleEvery < 1 || timingSampleEvery > 64) throw new Error('Invalid timing sample interval.');
 const semiSpaceMiB = Number(process.execArgv.find(arg => arg.startsWith('--max-semi-space-size='))?.split('=')[1] ?? 0);
@@ -312,6 +313,7 @@ async function main() {
   server.keepAliveTimeout = 30000;
   server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
   if (distributedPilot) {
+    const socketReceiveTimes = new WeakMap();
     server.on('connection', socket => socket.on('pause', () => {
       if (!arrivalPlan) return;
       const at = Date.now();
@@ -319,8 +321,20 @@ async function main() {
         if (at >= arrivalPlan[phase] && at < arrivalPlan[phase] + 1000) httpPauses[phase]++;
       }
     }));
-    server.prependListener('request', (_req, res) => {
-      res.setHeader('X-Stage-Headers-Ms', String(Date.now()));
+    if (traceSocketReceive) {
+      // Listening to data uses Node's JavaScript stream delivery path rather
+      // than its native parser's direct socket consumption. Keep this opt-in.
+      server.on('connection', socket => socket.prependListener('data', () => {
+        socketReceiveTimes.set(socket, Date.now());
+      }));
+    }
+    server.prependListener('request', (req, res) => {
+      const headersAt = Date.now();
+      res.setHeader('X-Stage-Headers-Ms', String(headersAt));
+      if (traceSocketReceive) {
+        const receivedAt = socketReceiveTimes.get(req.socket);
+        if (receivedAt !== undefined) res.setHeader('X-Stage-Socket-Receive-Ms', String(receivedAt));
+      }
     });
   }
   const replicas = [];

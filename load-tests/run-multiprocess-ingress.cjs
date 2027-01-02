@@ -7,6 +7,7 @@ const { readFileSync, writeFileSync } = require('node:fs');
 const { cpus, freemem, totalmem } = require('node:os');
 const { join } = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
+const { sampleLoopbackQueues } = require('./loopback-socket-audit.cjs');
 
 const work = join(__dirname, '../.local-exam-staging');
 const base = 'http://127.0.0.1:55445';
@@ -21,6 +22,11 @@ const connections = Number(process.env.NG_LMS_MULTI_CONNECTIONS || 1024);
 const openLoop = process.env.EXAM_LOCAL_OPEN_LOOP !== '0';
 const pipelineDepth = Number(process.env.EXAM_LOCAL_PIPELINE_DEPTH || 1);
 const fullWave = process.env.EXAM_LOCAL_FULL_WAVE === '1';
+const generatorCpuList = process.env.NG_LMS_GENERATOR_CPUS;
+const sampleTcpQueues = process.env.NG_LMS_SAMPLE_TCP_QUEUES === '1';
+assert(!generatorCpuList || (process.platform === 'linux' && /^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/.test(generatorCpuList)),
+  'Generator CPU affinity requires a Linux CPU list.');
+assert(!sampleTcpQueues || process.platform === 'linux', 'TCP queue sampling requires Linux ss.');
 const targets = fixture.apiTargets ?? [base];
 assert(Number.isInteger(generators) && generators >= 2 && generators <= Math.min(8, fixture.tokens.length));
 assert(Number.isInteger(connections) && connections >= 1 && connections <= 4096 && generators * connections <= 8192);
@@ -88,6 +94,21 @@ async function run() {
   writeFileSync(planFile, JSON.stringify(plan));
   await Promise.all(targets.map(target => control(target, 'arrival-plan', 'POST', plan)));
   await Promise.all(targets.map(target => control(target, 'begin', 'POST')));
+  const socketSamples = [];
+  const sampling = new AbortController();
+  if (sampleTcpQueues) {
+    const ports = targets.map(target => Number(new URL(target).port));
+    const phases = startOnly ? ['start'] : submitOnly ? ['submit'] : independent ? ['save', 'submit'] : ['start', 'save', 'submit'];
+    for (const phase of phases) for (const dueMs of [250, 750, 1500]) {
+      socketSamples.push((async () => {
+        try {
+          return { phase, ...await sampleLoopbackQueues(plan[phase], dueMs, ports, sampling.signal) };
+        } catch (error) {
+          return { phase, dueMs, error: error.message };
+        }
+      })());
+    }
+  }
   const children = new Set();
   const initialFree = freemem();
   let minimumFree = initialFree;
@@ -127,7 +148,9 @@ async function run() {
         ...fixture, base: targets[index % targets.length], tokens: fixture.tokens.slice(lower, upper), attemptIds: fixture.attemptIds?.slice(lower, upper),
       }), { mode: 0o600 });
       return new Promise((resolve, reject) => {
-        const child = spawn(executable, [input, output], { windowsHide: true, env: {
+        const command = generatorCpuList ? 'taskset' : executable;
+        const args = generatorCpuList ? ['--cpu-list', generatorCpuList, executable, input, output] : [input, output];
+        const child = spawn(command, args, { windowsHide: true, env: {
           ...process.env, EXAM_LOCAL_BARRIER_FILE: planFile, EXAM_LOCAL_CONNECTIONS: String(connections),
           EXAM_LOCAL_WARM_LEAD_MS: String(8000 + Math.ceil(connections / 8) * 10 + (generators - 1 - index) * 4000),
           EXAM_LOCAL_OPEN_LOOP: openLoop ? '1' : '0', EXAM_LOCAL_PIPELINE_DEPTH: String(pipelineDepth),
@@ -147,6 +170,7 @@ async function run() {
   } finally {
     clearInterval(samples);
     for (const child of children) child.kill();
+    sampling.abort();
   }
   if (!startOnly && !memoryGuardTripped && !interrupted && outcomes.some(outcome => outcome.code === 0)) {
     await sleep(Math.max(0, plan.submit + 1000 - Date.now()));
@@ -172,6 +196,7 @@ async function run() {
     submitOnly, startOnly, openLoop, pipelineDepth, fullWave,
     hardware: { platform: process.platform, cpu: cpus()[0].model.trim(), logicalCpus: cpus().length, ramBytes: totalmem(), initialFree, minimumFree },
     generators, connectionsPerGenerator: connections, totalConnectionLimit: generators * connections,
+    generatorCpuList, socketQueueSamples: await Promise.all(socketSamples),
     memoryGuardTripped, interrupted, maximumSampleGapMs, hostCpuAtIntake,
     arrivals, reconciliation, apiReconciliations, passedExamFlow, passedStartFlow, generatorsResults: outcomes,
   };

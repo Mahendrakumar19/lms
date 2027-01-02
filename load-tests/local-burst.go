@@ -54,6 +54,8 @@ type sample struct {
 	ReusedConnection      bool
 	FailedRequestWritten  bool
 	RetriedStart          bool
+	PipelineFirst         bool
+	PipelineLast          bool
 	HTTPError             string
 }
 
@@ -476,6 +478,10 @@ func runPipeline(conn net.Conn, requests []pipelinedRequest, candidates []candid
 		writeDone <- nil
 	}()
 	reader := bufio.NewReader(conn)
+	if len(requests) != 0 {
+		rows[requests[0].index].PipelineFirst = true
+		rows[requests[len(requests)-1].index].PipelineLast = true
+	}
 	var readError error
 	completed := 0
 	for index := range requests {
@@ -736,6 +742,8 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 	firstWaveIngress := make([]int64, 0)
 	firstWaveHeaders := make([]int64, 0)
 	firstWaveWriteToHeaders := make([]int64, 0)
+	firstHeadersBySocket := make([]int64, 0)
+	lastHeadersBySocket := make([]int64, 0)
 	headersToIngress := make([]int64, 0)
 	ingressToRoutes := make([]int64, 0)
 	finish := make([]int64, 0, len(samples))
@@ -789,6 +797,12 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 				if row.Headers >= 0 {
 					firstWaveHeaders = append(firstWaveHeaders, row.Headers)
 					firstWaveWriteToHeaders = append(firstWaveWriteToHeaders, row.Headers-row.Wire)
+					if row.PipelineFirst {
+						firstHeadersBySocket = append(firstHeadersBySocket, row.Headers)
+					}
+					if row.PipelineLast {
+						lastHeadersBySocket = append(lastHeadersBySocket, row.Headers)
+					}
 					if row.Headers < 1000 {
 						firstWaveNodeHeaders++
 					}
@@ -814,6 +828,7 @@ func summarize(name string, samples []sample, duration time.Duration) map[string
 		"firstSecondWritesArrivedLate": firstWaveLate, "firstSecondWritesArrivalMs": percentiles(firstWaveIngress),
 		"firstSecondWritesNodeHeadersMs":   percentiles(firstWaveHeaders),
 		"firstSecondWritesToNodeHeadersMs": percentiles(firstWaveWriteToHeaders),
+		"pipelineFirstRequestHeadersMs":    percentiles(firstHeadersBySocket), "pipelineLastRequestHeadersMs": percentiles(lastHeadersBySocket),
 		"firstSecondWritesHeadersInWindow": firstWaveNodeHeaders, "firstSecondWritesHeadersToIngressMs": percentiles(headersToIngress),
 		"firstSecondWritesIngressToRoutesMs": percentiles(ingressToRoutes),
 		"httpErrors":                         httpErrors, "transportErrors": transportErrors, "reusedConnectionFailures": reusedFailures, "writtenRequestFailures": writtenFailures, "startRetries": startRetries,

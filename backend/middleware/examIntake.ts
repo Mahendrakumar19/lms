@@ -1,4 +1,5 @@
 import { AsyncResource } from 'node:async_hooks';
+import { performance } from 'node:perf_hooks';
 import { finished } from 'node:stream';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
@@ -96,6 +97,7 @@ export function examSubmitReceivedAt(req: Request): Date {
 /** Bound downstream work as well as the number of requests released per event-loop turn. */
 export function createExamIntake(waitingLimit = 8192, batchSize = 48, inFlightLimit = 192) {
   const waiting = new Map<Response, () => void>();
+  let cursor: IterableIterator<[Response, () => void]> | undefined;
   let draining = false;
   let active = 0;
 
@@ -106,11 +108,18 @@ export function createExamIntake(waitingLimit = 8192, batchSize = 48, inFlightLi
   }
 
   function drain() {
+    // Reuse the FIFO cursor across batches. A new Map iterator for each
+    // request repeatedly scans entries deleted earlier in the same burst.
+    cursor ??= waiting.entries();
+    const deadline = performance.now() + 2;
     for (let index = 0; index < batchSize && waiting.size && active < inFlightLimit; index++) {
-      const [response, resume] = waiting.entries().next().value!;
+      const [response, resume] = cursor.next().value!;
       waiting.delete(response);
       resume();
+      // Give incoming HTTP reads a turn even if synchronous route work is expensive.
+      if (performance.now() >= deadline) break;
     }
+    if (!waiting.size) cursor = undefined;
     draining = false;
     scheduleDrain();
   }
@@ -128,6 +137,7 @@ export function createExamIntake(waitingLimit = 8192, batchSize = 48, inFlightLi
     let admitted = false;
     const release = () => {
       waiting.delete(res);
+      if (!waiting.size && !draining) cursor = undefined;
       res.off('close', release);
       res.off('finish', release);
       if (admitted) {

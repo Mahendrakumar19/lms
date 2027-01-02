@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { EventEmitter } = require('node:events');
 const { AsyncLocalStorage } = require('node:async_hooks');
+const { performance } = require('node:perf_hooks');
 const { LiveExamBusy, LiveExamQueue, withLiveExamAdmission } = require('../services/liveExamAdmission');
 
 test('submit queue admits FIFO and frees capacity when a waiting request disconnects', async () => {
@@ -146,6 +147,33 @@ test('exam intake releases downstream slots when responses end or disconnect', a
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(results, [0, 2, 3]);
   replies[3].emit('finish');
+  const fresh = new EventEmitter();
+  admit(req, fresh, () => results.push(4));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(results, [0, 2, 3, 4]);
+  fresh.emit('finish');
+});
+
+test('expensive intake callbacks yield before the count limit', async t => {
+  const { createExamIntake } = require('../middleware/examIntake');
+  const admit = createExamIntake(4, 4, 4);
+  const req = { method: 'POST', path: '/api/exams/live/attempt/submit' };
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
+  const results = [];
+  for (let index = 0; index < 3; index++) {
+    const res = new EventEmitter();
+    admit(req, res, () => {
+      results.push(index);
+      clock += 3;
+      res.emit('finish');
+    });
+  }
+  for (let count = 1; count <= 3; count++) {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(results.length, count);
+  }
+  assert.deepEqual(results, [0, 1, 2]);
 });
 
 test('exam body buffering limits pending bytes and releases capacity after a response', async t => {

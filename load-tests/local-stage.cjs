@@ -159,6 +159,7 @@ async function main() {
   const timings = { start: {}, save: {}, submit: {} };
   const observed = { start: 0, save: 0, submit: 0 };
   const gc = Object.fromEntries(Object.keys(timings).map(phase => [phase, { firstSecondMs: 0, firstFiveSecondsMs: 0, events: 0, maxPauseMs: 0 }]));
+  const httpPauses = { start: 0, save: 0, submit: 0 };
   const gcObserver = new PerformanceObserver(list => {
     if (!arrivalPlan) return;
     for (const entry of list.getEntries()) {
@@ -210,7 +211,7 @@ async function main() {
       eventLoopUtilization: performance.eventLoopUtilization(resources.elu).utilization,
       eventLoopP99Ms: lag.percentile(99) / 1e6, maxPoolWaiters: resources.poolWaiting,
       maxRssMiB: resources.rss / 1048576, connectionLimit: pool.options.max,
-      timingSampleEvery, semiSpaceMiB, downstreamLimit: Number.isFinite(downstreamLimit) ? downstreamLimit : null, gc,
+      timingSampleEvery, semiSpaceMiB, downstreamLimit: Number.isFinite(downstreamLimit) ? downstreamLimit : null, gc, httpPauses,
     } });
   });
   app.use((req, res, next) => {
@@ -311,6 +312,13 @@ async function main() {
   server.keepAliveTimeout = 30000;
   server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
   if (distributedPilot) {
+    server.on('connection', socket => socket.on('pause', () => {
+      if (!arrivalPlan) return;
+      const at = Date.now();
+      for (const phase of Object.keys(httpPauses)) {
+        if (at >= arrivalPlan[phase] && at < arrivalPlan[phase] + 1000) httpPauses[phase]++;
+      }
+    }));
     server.prependListener('request', (_req, res) => {
       res.setHeader('X-Stage-Headers-Ms', String(Date.now()));
     });

@@ -543,6 +543,32 @@ test('payment, enrollment and exam routes preserve tenant and student boundaries
     const attempts = entries.map(entry => `/exams/live/${entry.data.attemptId}`);
     await Promise.all(attempts.map((url, i) => request(200, url, { as: candidates[i] })));
     await Promise.all(attempts.map((url, i) => request(200, `${url}/answers`, { as: candidates[i], method: 'PUT', body: draft })));
+
+    const paperScope = [schedule.id, liveQuiz];
+    const { rows: [paper] } = await pool.query('SELECT questions FROM live_exam_papers WHERE schedule_id = $1 AND quiz_id = $2', paperScope);
+    const question = paper.questions.find(q => Object.hasOwn(draft.answers, q.id));
+    const replacement = question.options.find(option => !draft.answers[question.id].includes(option.id));
+    const changedPaper = paper.questions.map(q => q.id === question.id ? { ...q, correct: [replacement.id] } : q);
+    const changedAttempt = entries[0].data.attemptId;
+    const updatePaper = 'UPDATE live_exam_papers SET questions = $3 WHERE schedule_id = $1 AND quiz_id = $2';
+    let changed = false;
+    const concurrentPaperUpdate = st.mock.method(pool, 'query', async (sql, args) => {
+      if (!changed && sql.includes('UPDATE live_exam_attempts target') && args[0] === changedAttempt) {
+        changed = true;
+        await query(updatePaper, [...paperScope, JSON.stringify(changedPaper)]);
+      }
+      return query(sql, args);
+    });
+    try {
+      const receipt = await submitLiveExam(changedAttempt, { userId: candidates[0], organizationId: 'alpha' },
+        { ...draft, revision: 1 });
+      assert.equal(changed, true);
+      assert.equal(receipt.score, 0 - question.penalty);
+    } finally {
+      concurrentPaperUpdate.mock.restore();
+      if (changed) await pool.query(updatePaper, [...paperScope, JSON.stringify(paper.questions)]);
+    }
+
     const accepted = await Promise.all(attempts.map((url, i) => request(200, `${url}/submit`, { as: candidates[i], method: 'POST', body: {
       draft: { ...draft, revision: 1 }
     } })));

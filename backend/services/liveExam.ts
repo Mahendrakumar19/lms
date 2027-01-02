@@ -8,6 +8,9 @@ type Candidate = { userId: string; organizationId: string };
 type Draft = { revision: number; answers: Answers };
 type ProctorEvent = { id: string; kind: string };
 type Question = { id: string; text: string; type: 'MCQ' | 'MSQ' | 'NUMERIC'; options: { id: string; text: string }[]; correct: string[]; marks: number; penalty: number };
+type PaperVersion = { schedule_id: string; quiz_id: string; paper_version: string };
+type GradingQuestion = Pick<Question, 'type' | 'correct' | 'marks' | 'penalty'> & { options: { id: string }[] };
+type GradingPaper = { questions: Map<string, GradingQuestion>; totalMarks: number };
 
 export class LiveExamError extends Error {
   constructor(public status: number, message: string, public code?: string) { super(message); }
@@ -90,6 +93,45 @@ const owned = `FROM live_exam_attempts a JOIN exam_schedules s ON s.id = a.sched
     AND COALESCE(e.organization_id, 'default-org') = $3`;
 
 const params = (id: string, user: Candidate) => [id, user.userId, user.organizationId];
+const gradingPapers = new Map<string, { expiresAt: number; paper: Promise<GradingPaper | null> }>();
+const gradingPaperLimit = 64;
+const gradingPaperTtlMs = 120_000;
+
+// Only grading data from the authorized snapshot is shared. Each attempt read
+// and write checks the paper's database row version along with its own scope.
+async function gradingPaper(version: PaperVersion, organizationId: string): Promise<GradingPaper | null> {
+  const key = JSON.stringify([organizationId, version.schedule_id, version.quiz_id, version.paper_version]);
+  const now = Date.now();
+  const cached = gradingPapers.get(key);
+  if (cached && cached.expiresAt > now) return cached.paper;
+  if (cached) gradingPapers.delete(key);
+  if (gradingPapers.size >= gradingPaperLimit) gradingPapers.delete(gradingPapers.keys().next().value!);
+
+  const paper = queryOne<{ questions: Question[] }>(`SELECT p.questions FROM live_exam_papers p
+    JOIN exam_schedules s ON s.id = p.schedule_id JOIN courses c ON c.id = s.course_id
+    WHERE p.schedule_id = $1 AND p.quiz_id = $2 AND p.xmin::text = $3 AND COALESCE(c.organization_id, 'default-org') = $4`,
+  [version.schedule_id, version.quiz_id, version.paper_version, organizationId]).then(row => {
+    if (!row) return null;
+    const questions = new Map<string, GradingQuestion>();
+    let totalMarks = 0;
+    for (const { id, type, options, correct, marks, penalty } of row.questions) {
+      questions.set(id, { type, options: options.map(({ id }) => ({ id })), correct, marks, penalty });
+      totalMarks += marks;
+    }
+    return { questions, totalMarks };
+  });
+  const entry = { expiresAt: now + gradingPaperTtlMs, paper };
+  gradingPapers.set(key, entry);
+  try {
+    const value = await paper;
+    if (!value && gradingPapers.get(key) === entry) gradingPapers.delete(key);
+    return value;
+  } catch (error) {
+    if (gradingPapers.get(key) === entry) gradingPapers.delete(key);
+    throw error;
+  }
+}
+
 export async function getLiveExam(id: string, user: Candidate) {
   const attempt = await queryOne(`SELECT a.*, s.instructions, s.is_active, p.title, p.questions, c.is_published, NOW() AS server_time ${owned}`, params(id, user));
   if (!attempt) throw notFound();
@@ -102,26 +144,34 @@ export async function getLiveExam(id: string, user: Candidate) {
     revision: attempt.revision, savedAt: attempt.saved_at, requiresCamera: process.env.LIVE_EXAM_REQUIRE_SEB !== 'true' };
 }
 
-export function validateAnswers(answers: Answers, questions: Question[]) {
-  const byId = new Map(questions.map(question => [question.id, question]));
-  for (const [id, selections] of Object.entries(answers)) {
-    const question = byId.get(id);
-    if (!question || (question.type !== 'MSQ' && selections.length > 1) || selections.length !== new Set(selections).size ||
-        selections.some(selection => question.type === 'NUMERIC' ? !selection.trim() || !Number.isFinite(Number(selection)) :
-          !question.options.some(option => option.id === selection))) {
-      throw new LiveExamError(400, 'The answer draft contains an invalid question or answer.');
-    }
+function validateSelections(question: GradingQuestion | undefined, selections: string[]): asserts question is GradingQuestion {
+  if (!question || (question.type !== 'MSQ' && selections.length > 1) ||
+      (selections.length > 1 && selections.length !== new Set(selections).size) ||
+      selections.some(selection => question.type === 'NUMERIC' ? !selection.trim() || !Number.isFinite(Number(selection)) :
+        !question.options.some(option => option.id === selection))) {
+    throw new LiveExamError(400, 'The answer draft contains an invalid question or answer.');
   }
 }
 
+export function validateAnswers(answers: Answers, questions: Question[]) {
+  const byId = new Map(questions.map(question => [question.id, question]));
+  validateDraftAnswers(answers, byId);
+}
+
+function validateDraftAnswers(answers: Answers, questions: ReadonlyMap<string, GradingQuestion>) {
+  for (const [id, selections] of Object.entries(answers)) validateSelections(questions.get(id), selections);
+}
+
 export async function saveLiveExam(id: string, user: Candidate, draft: Draft) {
-  const paper = await queryOne(`SELECT p.questions ${owned}`, params(id, user));
-  if (!paper) throw notFound();
-  validateAnswers(draft.answers, paper.questions);
+  const version = await queryOne<PaperVersion>(`SELECT a.schedule_id, a.quiz_id, p.xmin::text AS paper_version ${owned}`, params(id, user));
+  if (!version) throw notFound();
+  const paper = await gradingPaper(version, user.organizationId);
+  if (!paper) throw new LiveExamError(409, 'This draft is outdated or the exam is closed.');
+  validateDraftAnswers(draft.answers, paper.questions);
   const saved = await queryOne(`UPDATE live_exam_attempts SET answers = $4, revision = revision + 1, saved_at = NOW()
-    WHERE id = (SELECT a.id ${owned} AND s.is_active AND c.is_published) AND revision = $5
+    WHERE id = (SELECT a.id ${owned} AND s.is_active AND c.is_published AND p.xmin::text = $6) AND revision = $5
       AND completed_at IS NULL AND deadline > NOW() RETURNING revision, saved_at AS "savedAt"`,
-    [...params(id, user), JSON.stringify(draft.answers), draft.revision]);
+    [...params(id, user), JSON.stringify(draft.answers), draft.revision, version.paper_version]);
   if (!saved) throw new LiveExamError(409, 'This draft is outdated or the exam is closed.');
   return saved;
 }
@@ -131,7 +181,7 @@ export async function submitLiveExam(id: string, user: Candidate, draft?: Draft,
   for (let read = 0; read < 3; read++) {
     const attempt = await timed('dbSubmitRead', () => queryOne(`SELECT a.revision, a.result, p.passing_marks, p.show_results,
       s.is_active, c.is_published, (a.deadline <= $4::timestamptz) AS expired,
-      CASE WHEN a.result IS NULL THEN p.questions END AS questions,
+      a.schedule_id, a.quiz_id, p.xmin::text AS paper_version,
       CASE WHEN a.result IS NULL AND (NOT $5::boolean OR a.deadline <= $4::timestamptz) THEN a.answers END AS answers
       ${owned}`, [...scope, receivedAt, Boolean(draft)]));
     if (!attempt) throw notFound();
@@ -140,15 +190,18 @@ export async function submitLiveExam(id: string, user: Candidate, draft?: Draft,
     if (!attempt.expired && draft && draft.revision !== attempt.revision) throw new LiveExamError(409, 'This draft is outdated. Reload your saved answers before submitting.');
     const finalDraft = attempt.expired ? undefined : draft;
     const answers: Answers = finalDraft?.answers ?? attempt.answers;
-    const questions: Question[] = attempt.questions;
-    validateAnswers(answers, questions);
-    const score = questions.reduce((total, q) => {
-      const selected = answers[q.id] ?? [];
-      if (!selected.length) return total;
-      const matched = selected.length === q.correct.length && selected.every(value => q.correct.includes(q.type === 'NUMERIC' ? String(Number(value)) : value));
-      return total + (matched ? q.marks : -q.penalty);
-    }, 0);
-    const totalMarks = questions.reduce((total, q) => total + q.marks, 0);
+    const paper = await gradingPaper(attempt, user.organizationId);
+    if (!paper) continue;
+    validateDraftAnswers(answers, paper.questions);
+    let score = 0;
+    for (const [questionId, question] of paper.questions) {
+      const selections = answers[questionId];
+      if (!selections?.length) continue;
+      const matched = selections.length === question.correct.length && selections.every(value =>
+        question.correct.includes(question.type === 'NUMERIC' ? String(Number(value)) : value));
+      score += matched ? question.marks : -question.penalty;
+    }
+    const { totalMarks } = paper;
     const percentage = totalMarks ? score * 100 / totalMarks : 0;
     const passed = percentage >= attempt.passing_marks;
     const result = { attemptId: id, submitted: true, usedSavedDraft: attempt.expired, ...(attempt.show_results && { score, totalMarks, passed }) };
@@ -157,7 +210,7 @@ export async function submitLiveExam(id: string, user: Candidate, draft?: Draft,
     const saved = await timed('dbSubmitWriteReceipt', () => execute(`WITH completed AS (
       UPDATE live_exam_attempts target SET completed_at = NOW(), result = $5,
         answers = CASE WHEN $4::jsonb IS NULL OR target.answers = $4 THEN target.answers ELSE $4 END
-      FROM (SELECT a.id, s.course_id ${owned} AND s.is_active AND c.is_published) authorized
+      FROM (SELECT a.id, s.course_id ${owned} AND s.is_active AND c.is_published AND p.xmin::text = $15) authorized
       WHERE target.id = authorized.id AND target.completed_at IS NULL AND target.revision = $6
         AND (target.deadline <= $7::timestamptz) = $8
       RETURNING target.id, target.user_id, target.quiz_id, authorized.course_id, target.schedule_id,
@@ -172,7 +225,7 @@ export async function submitLiveExam(id: string, user: Candidate, draft?: Draft,
       GREATEST(0, EXTRACT(EPOCH FROM (LEAST($7::timestamptz,deadline)-started_at))::int)
     FROM completed`,
     [...scope, finalDraft ? JSON.stringify(finalDraft.answers) : null, JSON.stringify(result), attempt.revision,
-      receivedAt, attempt.expired, score, totalMarks, percentage, passed, events.map(event => event.id), events.map(event => event.kind)]));
+      receivedAt, attempt.expired, score, totalMarks, percentage, passed, events.map(event => event.id), events.map(event => event.kind), attempt.paper_version]));
     if (saved.rowCount === 1) return result;
   }
   throw new LiveExamError(409, 'This draft is outdated or the exam is closed. Reload your saved answers before submitting.');

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight, CheckCircle2, ChevronDown, ChevronRight, Code2, Layers, List, Search, Star, Trophy, Zap } from 'lucide-react';
 import { codingApi } from '@/services/api';
+import { ThemeToggle } from '@/components/ThemeProvider';
 
 type Problem = {
   id: string;
@@ -93,6 +94,7 @@ export default function CodingArenaPage() {
             </div>
           </div>
           <div className="flex items-center gap-2 text-xs font-semibold">
+            <ThemeToggle />
             <Link href="/student/dashboard" className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-slate-800">
               Dashboard
             </Link>

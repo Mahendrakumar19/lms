@@ -29,7 +29,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { codingApi } from '@/services/api';
-import { useTheme } from '@/components/ThemeProvider';
+import { useTheme, ThemeToggle } from '@/components/ThemeProvider';
 
 const MonacoEditor = dynamic(() => import('@monaco-editor/react'), {
   ssr: false,
@@ -356,6 +356,8 @@ export default function CodingProblemIDEPage() {
               </option>
             ))}
           </select>
+
+          <ThemeToggle variant="compact" />
 
           <button
             type="button"

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { fetchWithAuth, lmsApi } from '@/services/api';
+import { ThemeToggle } from '@/components/ThemeProvider';
 
 type OrgBrand = {
   name: string;
@@ -230,11 +231,14 @@ export default function StudentLayout({ children }: { children: React.ReactNode 
             </button>
             <span className="text-sm font-semibold text-slate-700">{orgBrand.name} · Student Portal</span>
           </div>
-          {orgBrand.slug !== 'default-org' && (
-            <Link href={`/org/${encodeURIComponent(orgBrand.slug)}`} className="text-xs font-semibold hover:underline" style={{ color: accent }}>
-              View Portal →
-            </Link>
-          )}
+          <div className="flex items-center gap-3">
+            <ThemeToggle />
+            {orgBrand.slug !== 'default-org' && (
+              <Link href={`/org/${encodeURIComponent(orgBrand.slug)}`} className="text-xs font-semibold hover:underline" style={{ color: accent }}>
+                View Portal →
+              </Link>
+            )}
+          </div>
         </header>
 
         <main className="flex-1">{children}</main>

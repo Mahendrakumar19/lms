@@ -36,6 +36,7 @@ import {
   Avatar,
   Modal,
 } from '@/components/ui/design-system';
+import { ThemeToggle } from '@/components/ThemeProvider';
 
 interface NavItem {
   key: string;
@@ -404,6 +405,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           </div>
 
           <div className="flex items-center gap-3">
+            <ThemeToggle />
             <Link
               href="/"
               target="_blank"

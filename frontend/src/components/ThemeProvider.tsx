@@ -9,12 +9,14 @@ type ThemeContextValue = {
   theme: ThemeMode;
   setTheme: (mode: ThemeMode) => void;
   toggleTheme: () => void;
+  mounted: boolean;
 };
 
 const ThemeContext = createContext<ThemeContextValue>({
   theme: 'light',
   setTheme: () => {},
   toggleTheme: () => {},
+  mounted: false,
 });
 
 const STORAGE_KEY = 'nglms-theme';
@@ -23,6 +25,7 @@ function applyTheme(mode: ThemeMode) {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.setAttribute('data-theme', mode);
+  root.style.colorScheme = mode;
   if (mode === 'dark') {
     root.classList.add('dark');
   } else {
@@ -60,24 +63,53 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, toggleTheme }}>
+    <ThemeContext.Provider value={{ theme, setTheme, toggleTheme, mounted }}>
       {children}
-      {mounted && (
-        <button
-          type="button"
-          onClick={toggleTheme}
-          aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-          title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-          className="fixed bottom-4 left-4 z-[60] inline-flex items-center gap-1.5 rounded-full border border-slate-300/80 bg-white/90 px-3 py-2 text-xs font-semibold text-slate-800 shadow-lg backdrop-blur-md transition hover:scale-105 hover:bg-white dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-100 dark:hover:bg-slate-800"
-        >
-          {theme === 'dark' ? <Sun className="size-3.5 text-amber-400" /> : <Moon className="size-3.5 text-indigo-600" />}
-          <span className="hidden sm:inline">{theme === 'dark' ? 'Light' : 'Dark'}</span>
-        </button>
-      )}
     </ThemeContext.Provider>
   );
 }
 
 export function useTheme() {
   return useContext(ThemeContext);
+}
+
+export function ThemeToggle({
+  variant = 'default',
+  className = '',
+}: {
+  variant?: 'default' | 'glass' | 'compact';
+  className?: string;
+}) {
+  const { theme, toggleTheme, mounted } = useTheme();
+  const isDark = theme === 'dark';
+
+  const base =
+    variant === 'glass'
+      ? 'inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-slate-900/75 px-3 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-md transition hover:bg-slate-800/90'
+      : variant === 'compact'
+      ? isDark
+        ? 'inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-200 transition hover:bg-slate-800'
+        : 'inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-700 transition hover:bg-slate-100'
+      : isDark
+      ? 'inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-800'
+      : 'inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100';
+
+  return (
+    <button
+      type="button"
+      onClick={toggleTheme}
+      aria-label={`Switch to ${isDark ? 'light' : 'dark'} theme`}
+      title={`Switch to ${isDark ? 'light' : 'dark'} mode`}
+      className={`${base} ${className}`}
+    >
+      {mounted && isDark ? (
+        <Sun className="size-3.5 text-amber-400" />
+      ) : (
+        <Moon className={`size-3.5 ${variant === 'glass' ? 'text-sky-300' : 'text-indigo-500'}`} />
+      )}
+      {variant !== 'compact' && (
+        <span className="hidden sm:inline">{mounted && isDark ? 'Light' : 'Dark'}</span>
+      )}
+    </button>
+  );
 }

@@ -4,7 +4,6 @@ import Link from 'next/link';
 import { useAuthStore } from '@/stores/authStore';
 import { useEffect } from 'react';
 import CardNav from '@/components/CardNav';
-import { ThemeToggle } from '@/components/ThemeProvider';
 
 export type AudienceKey = 'individuals' | 'professionals' | 'universities' | 'businesses';
 
@@ -34,7 +33,7 @@ export default function SiteHeader({ dark = false }: SiteHeaderProps) {
   return (
     <>
       <div className="fixed top-4 left-0 right-0 z-50 px-4 pointer-events-none">
-        <div className="pointer-events-auto relative">
+        <div className="pointer-events-auto">
           <CardNav
             logo={<span className="font-heading font-extrabold tracking-tight text-white text-base">NG-LMS</span>}
             logoAlt="NG-LMS"
@@ -50,9 +49,6 @@ export default function SiteHeader({ dark = false }: SiteHeaderProps) {
             cardEffect="rise"
             openOn="click"
           />
-          <div className="fixed top-[22px] right-5 z-[60] pointer-events-auto">
-            <ThemeToggle variant="glass" />
-          </div>
         </div>
       </div>
       {!dark && <div className="h-20" />}

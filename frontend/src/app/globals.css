@@ -5,7 +5,6 @@
 
 @layer base {
   :root {
-    color-scheme: light;
     --background: 210 20% 98%;
     --foreground: 220 10% 5%;
     --primary: 220 75% 52%;
@@ -26,7 +25,6 @@
   }
 
   [data-theme="dark"] {
-    color-scheme: dark;
     --background: 220 12% 6%;
     --foreground: 0 0% 93%;
     --primary: 220 75% 60%;
@@ -99,86 +97,4 @@
   .border-primary {
     border-color: hsl(var(--ring));
   }
-}
-
-/* Global Dark Theme surface harmony across marketing, catalog, student & admin pages */
-[data-theme="dark"] body {
-  background: #0b1120 !important;
-  color: #e2e8f0 !important;
-}
-
-[data-theme="dark"] .bg-white,
-[data-theme="dark"] .bg-white\/95,
-[data-theme="dark"] .bg-white\/90,
-[data-theme="dark"] .bg-white\/80 {
-  background-color: #111827 !important;
-}
-
-[data-theme="dark"] .bg-slate-50,
-[data-theme="dark"] .bg-slate-50\/50,
-[data-theme="dark"] .bg-slate-50\/80,
-[data-theme="dark"] .bg-gray-50 {
-  background-color: #0b1120 !important;
-}
-
-[data-theme="dark"] .bg-slate-100,
-[data-theme="dark"] .bg-gray-100 {
-  background-color: #1e293b !important;
-}
-
-[data-theme="dark"] .bg-slate-200,
-[data-theme="dark"] .bg-gray-200 {
-  background-color: #334155 !important;
-}
-
-[data-theme="dark"] .hover\:bg-slate-50:hover,
-[data-theme="dark"] .hover\:bg-slate-100:hover,
-[data-theme="dark"] .hover\:bg-gray-50:hover {
-  background-color: #1e293b !important;
-}
-
-[data-theme="dark"] .text-slate-950,
-[data-theme="dark"] .text-slate-900,
-[data-theme="dark"] .text-slate-800,
-[data-theme="dark"] .text-gray-900,
-[data-theme="dark"] .text-gray-800 {
-  color: #f1f5f9 !important;
-}
-
-[data-theme="dark"] .text-slate-700,
-[data-theme="dark"] .text-slate-600,
-[data-theme="dark"] .text-gray-700,
-[data-theme="dark"] .text-gray-600 {
-  color: #cbd5e1 !important;
-}
-
-[data-theme="dark"] .text-slate-500,
-[data-theme="dark"] .text-gray-500 {
-  color: #94a3b8 !important;
-}
-
-[data-theme="dark"] .border-slate-300,
-[data-theme="dark"] .border-slate-200,
-[data-theme="dark"] .border-slate-100,
-[data-theme="dark"] .border-gray-200,
-[data-theme="dark"] .border-gray-100 {
-  border-color: #1e293b !important;
-}
-
-[data-theme="dark"] .admin-content,
-[data-theme="dark"] main {
-  color: #e2e8f0;
-}
-
-[data-theme="dark"] input,
-[data-theme="dark"] textarea,
-[data-theme="dark"] select {
-  background-color: #0f172a;
-  color: #f1f5f9;
-  border-color: #334155;
-}
-
-[data-theme="dark"] input::placeholder,
-[data-theme="dark"] textarea::placeholder {
-  color: #64748b;
 }

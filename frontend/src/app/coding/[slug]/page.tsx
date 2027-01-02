@@ -29,7 +29,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import { codingApi } from '@/services/api';
-import { useTheme, ThemeToggle } from '@/components/ThemeProvider';
 
 const MonacoEditor = dynamic(() => import('@monaco-editor/react'), {
   ssr: false,
@@ -87,8 +86,7 @@ export default function CodingProblemIDEPage() {
   const params = useParams();
   const router = useRouter();
   const slug = typeof params?.slug === 'string' ? params.slug : '';
-  const { theme } = useTheme();
-  const isDark = theme === 'dark';
+  const isDark = true;
 
   const [problem, setProblem] = useState<any>(null);
   const [allSlugs, setAllSlugs] = useState<string[]>([]);
@@ -356,8 +354,6 @@ export default function CodingProblemIDEPage() {
               </option>
             ))}
           </select>
-
-          <ThemeToggle variant="compact" />
 
           <button
             type="button"
